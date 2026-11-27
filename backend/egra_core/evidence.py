@@ -2,6 +2,8 @@
 from math import isfinite
 
 
+LABELS = ("none", "mild", "moderate", "severe")
+PHYSIOLOGY_CONFIDENCE_THRESHOLD = 0.60
 TEXT_FIELDS = {
     "location": ("location", ()),
     "sensation": ("sensation", ()),
@@ -15,6 +17,29 @@ EXPECTED_SEMANTICS = {
     "activity": "stair descent",
     "factor": "strap pressure",
 }
+
+
+def supports_task_negative(case, boundary, semantics, evidence):
+    """Require independent physiological and explicit, current textual support."""
+    prototype = boundary.get("task_prototype") or {}
+    report = semantics.get("discomfort_report") or {}
+    confidence = prototype.get("confidence")
+    task = case.get("task")
+    refs = {item["id"]: item for item in evidence}
+    spans = report.get("spans") or []
+    return (boundary.get("status") == "no_event" and boundary.get("reason_code") == "below_activation_threshold"
+            and type(prototype.get("level")) is int and prototype["level"] == 0 and prototype.get("severity") == "none"
+            and type(confidence) in (float, int) and PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1
+            and isinstance(task, str) and bool(task.strip()) and semantics.get("activity") in (None, task)
+            and semantics.get("sensation") is None
+            and report.get("status") == "explicitly_denied" and bool(spans)
+            and all(_literal_span(span, case["raw_text"], refs) for span in spans))
+
+
+def modality_consistency(physiology, facial):
+    if physiology.get("level") is None or not facial.get("available"):
+        return "undetermined"
+    return "supported" if abs(physiology["level"] - facial["level"]) <= 1 else "conflict"
 
 
 def empty_analysis():
@@ -60,46 +85,70 @@ def build_event_package(case, analysis):
             "spans": spans,
             "context": list(context),
         }
-    if evidence.get("EMG_WINDOW", {}).get("modality") == "physiology":
+    boundary, physiology = analysis["boundary"], analysis["physiology"]
+    window = evidence.get("EMG_WINDOW", {})
+    observed_window = window.get("value")
+    if (window.get("modality") == "physiology" and isinstance(observed_window, dict)
+            and all(observed_window.get(key) == boundary.get(key) for key in ("start", "end"))):
         fields["activity"]["evidence_ids"].append("EMG_WINDOW")
         if fields["trigger_phase"]["spans"]:
             fields["trigger_phase"]["evidence_ids"].append("EMG_WINDOW")
-    physiology = analysis["physiology"]
-    severity_evidence = evidence.get("EMG_SEVERITY", {}).get("modality") == "physiology"
+    severity_item = evidence.get("EMG_SEVERITY", {})
+    recorded = severity_item.get("value")
+    severity_evidence = (severity_item.get("modality") == "physiology" and isinstance(recorded, dict)
+                         and all(recorded.get(key) == physiology.get(key) for key in ("severity", "level", "confidence")))
     fields["severity"] = {
         "value": physiology.get("severity"),
         "confidence": physiology.get("confidence"),
         "evidence_ids": ["EMG_SEVERITY"] if severity_evidence else [],
         "context": [],
     }
-    return {
+    package = {
         "boundary": analysis["boundary"], "physiology": physiology, "facial": analysis["facial"],
         "raw_text": text, "fields": fields,
         "reported_side": semantics.get("reported_side"),
         "context": {name: case.get(name) for name in ("task", "configuration", "side")},
         "reliability": analysis["reliability"],
     }
+    face = analysis["facial"]
+    if face.get("available"):
+        observation = evidence.get("FACE_PSPI", {})
+        recorded = observation.get("value")
+        keys = ("available", "pspi", "level", "quality", "time")
+        if (observation.get("modality") != "facial" or not isinstance(recorded, dict)
+                or any(face.get(key) != recorded.get(key) for key in keys)):
+            package["binding_issues"] = ["The selected facial observation lacks matching recorded evidence."]
+    if len(evidence) != len(analysis["evidence"]):
+        package.setdefault("binding_issues", []).append("Evidence identifiers must be unique within an event.")
+    return package
 
 
 def grounding_issues(case, package):
     """Validate current evidence and context before formulating any adjustment."""
-    issues = []
+    issues = list(package.get("binding_issues", []))
     boundary = package["boundary"]
     start, end = boundary.get("start"), boundary.get("end")
+    if (boundary.get("status", "localized") != "localized"
+            or boundary.get("method") == "RMS: no sustained baseline contrast; coarse anchor retained for review"):
+        issues.append("The recorded boundary is not a measured event interval.")
     if not all(type(t) in (float, int) and isfinite(t) for t in (start, end)) or not 0 <= start < end:
         issues.append("A finite localized event interval is required.")
     elif isinstance(case.get("duration_s"), (int, float)) and end > case["duration_s"]:
         issues.append("The event interval exceeds the task duration.")
 
     fields = package["fields"]
+    if "EMG_WINDOW" not in fields["activity"]["evidence_ids"]:
+        issues.append("The event interval lacks matching measured sEMG window evidence.")
     for name, expected in EXPECTED_SEMANTICS.items():
         field = fields[name] if name != "factor" else fields["contributing_factor"]
         if field["value"] != expected or not field["spans"]:
             issues.append(f"Missing or unsupported evidence binding: {name}.")
     severity = fields["severity"]
     confidence = severity["confidence"]
-    if (not severity["evidence_ids"] or severity["value"] not in {"mild", "moderate", "severe"}
-            or type(confidence) not in (float, int) or not 0 <= confidence <= 1):
+    level = package["physiology"].get("level")
+    if (not severity["evidence_ids"] or type(level) is not int or not 1 <= level <= 3
+            or severity["value"] != LABELS[level] or type(confidence) not in (float, int)
+            or not PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1):
         issues.append("An evidence-linked positive sEMG severity is required.")
 
     reported_side = package["reported_side"]
@@ -107,6 +156,16 @@ def grounding_issues(case, package):
         issues.append("The reported knee side conflicts with the declared wearing side.")
 
     reliability = package["reliability"]
+    face = package["facial"]
+    if face.get("available"):
+        time, quality, score = (face.get(key) for key in ("time", "quality", "pspi"))
+        if (not all(type(v) in (int, float) and isfinite(v) for v in (start, end, time, quality, score))
+                or not start <= time < end or not 0.8 <= quality <= 1 or not 0 <= score <= 16
+                or type(face.get("level")) is not int or not 0 <= face["level"] <= 3):
+            issues.append("The facial observation must be qualified and lie inside the event interval.")
+    if (type(level) is int and (not face.get("available") or type(face.get("level")) is int)
+            and reliability.get("consistency") != modality_consistency(package["physiology"], face)):
+        issues.append("The recorded cross-modal consistency does not match the observed levels.")
     if reliability.get("consistency") == "conflict":
         issues.append("Cross-modal conflict requires a review of the sEMG severity evidence.")
     elif reliability.get("paper_risk"):

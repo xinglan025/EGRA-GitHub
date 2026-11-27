@@ -22,3 +22,10 @@
 .facial-item #face-placeholder[hidden] { display:none; }
 [data-requirement-state=unavailable] #requirement-state { background:#edf0f2; color:#697b84; }
 [data-requirement-state=unavailable] #requirement-state i { background:#8a9da5; }
+[data-requirement-state=unavailable] .output-zone .trace-details {
+  position: static;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  margin: 0 8px 8px;
+}

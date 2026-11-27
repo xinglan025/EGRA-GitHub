@@ -206,79 +206,6 @@
     };
   }
 
-  function renderSolverFlow(svg, paths, gates, activeOutcome) {
-    const linesLayer = svg.querySelector(".solver-lines");
-    const labelsLayer = svg.querySelector(".solver-labels");
-    linesLayer.replaceChildren();
-    labelsLayer.replaceChildren();
-    const layout = buildSolverLayout(gates, 620, 190, paths.length);
-    const gateX = new Map(Object.entries(layout.gateXs));
-
-    gates.forEach((gate) => {
-      const gateLabel = svgElement("text", {
-        x: gateX.get(gate.id),
-        y: 18,
-        class: "solver-gate-label",
-        "text-anchor": "middle",
-      });
-      gateLabel.textContent = gate.label;
-      labelsLayer.append(gateLabel);
-    });
-
-    paths.forEach((path, index) => {
-      const y = layout.rowYs[index];
-      const finalGate = path.visitedGates[path.visitedGates.length - 1];
-      const endX = gateX.get(finalGate) || layout.pathStartX;
-      const line = svgElement("path", {
-        d: `M ${layout.pathStartX} ${y} H ${endX}`,
-        class: `solver-path is-${path.outcome}${path.outcome === activeOutcome ? " is-focused" : ""}`,
-        "data-path": path.id,
-      });
-      linesLayer.append(line);
-
-      path.visitedGates.forEach((gateId) => {
-        const state = path.gateStates[gateId];
-        const marker = svgElement("circle", {
-          cx: gateX.get(gateId),
-          cy: y,
-          r: 8,
-          class: `gate-marker is-${state}`,
-          "data-gate": gateId,
-        });
-        linesLayer.append(marker);
-      });
-
-      const label = svgElement("text", {
-        x: layout.labelX,
-        y: y + 5,
-        class: "solver-path-label",
-      });
-      label.textContent = path.label;
-      labelsLayer.append(label);
-
-      const outcomeLeft = path.stopGate
-        ? Math.min(endX + 18, layout.outcomeX - layout.outcomeWidth)
-        : layout.outcomeX - layout.outcomeWidth;
-      const outcomeChip = svgElement("rect", {
-        x: outcomeLeft,
-        y: y - 14,
-        width: layout.outcomeWidth,
-        height: 28,
-        rx: 6,
-        class: `solver-outcome-chip is-${path.outcome}`,
-      });
-      labelsLayer.append(outcomeChip);
-      const outcome = svgElement("text", {
-        x: outcomeLeft + layout.outcomeWidth / 2,
-        y: y + 5,
-        class: `solver-outcome is-${path.outcome}`,
-        "text-anchor": "middle",
-      });
-      outcome.textContent = path.outcome.toUpperCase();
-      labelsLayer.append(outcome);
-    });
-  }
-
   const publicApi = {
     boundaryEdgePath,
     deriveCheckRows,
@@ -287,7 +214,6 @@
     renderBoundaryGraph,
     deriveSolverPaths,
     buildSolverLayout,
-    renderSolverFlow,
   };
   global.SolverVisuals = publicApi;
   if (typeof module !== "undefined" && module.exports) module.exports = publicApi;

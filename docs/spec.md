@@ -41,3 +41,9 @@ The connection status reflects the live request. The main page keeps the three-c
 
 See the [reviewer guide](reviewer-guide.md) for the correspondence to the manuscript and the scope of the synthetic implementation.
 
+## Run review and historical media
+
+Run creation, detail and review responses include the `X-EGRA-Confirmable` header. The server checks measured evidence, product limits, the final draft and solver trace. The history list, workspace and HTML report show `UNVERIFIED` when a saved `VALID` outcome fails that check. A readable record remains available for JSON export. An unreadable record stays in the list and its detail and export routes return HTTP 409. The events route returns the named stages recorded in a readable snapshot, or an empty list when none were recorded. Confirming an ineligible record returns HTTP 409. Rejecting a record withdraws it from retrieval.
+
+`GET /api/runs/{run_id}/media/{slot}` serves bytes matching the run's stored digest. Missing or changed media return HTTP 404. The three generated cases use the slots `face`, `movement`, `movement-1` through `movement-4`, and `video`. The health endpoint identifies this distribution as `public-synthetic` even before the optional model has been generated.
+

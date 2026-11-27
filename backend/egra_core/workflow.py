@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .constraints import BraceConstraints
 from .context import product_boundary, retrieve_cases
-from .evidence import build_event_package, empty_analysis, grounding_issues
+from .evidence import build_event_package, empty_analysis, grounding_issues, supports_task_negative
 from .requirements import draft_issues, formulate, rebuild_draft
 from .sensing import analyze_case
 from .storage import Storage, utc_now
@@ -33,7 +33,7 @@ class Workflow:
     def __init__(self, data_root: Path, storage: Storage, sensing_fn: Callable | None = None):
         self.data_root = Path(data_root)
         self.storage = storage
-        self.sense = sensing_fn if sensing_fn is not None else analyze_case
+        self.sense = sensing_fn if sensing_fn is not None else self._sense_files
         graph = StateGraph(RunState)
         for name, label in STAGES.items():
             graph.add_node(name, self._node(name, label))
@@ -49,10 +49,15 @@ class Workflow:
         graph.add_edge("persist", END)
         self.graph = graph.compile()
 
+    @staticmethod
+    def _sense_files(snapshot, data_root):
+        return analyze_case(snapshot, data_root, input_sha256=snapshot["input_sha256"])
+
     def run(self, case: dict):
         run = {
             "run_id": str(uuid4()), "case_id": case["case_id"], "created_at": utc_now(),
-            "source_kind": case.get("source_kind"), "status": "RECOVER", "case": deepcopy(case),
+            "source_kind": case.get("source_kind"), "status": "RECOVER",
+            "case": {**deepcopy(case), "input_sha256": {}},
             "analysis": empty_analysis(), "requirements": [], "candidates": [], "constraints": [],
             "stages": [], "retrieval": {}, "solver": {"status": "not_run", "model": None},
             "confirmation": None, "review_required": False, "recovery_reasons": [],
@@ -111,15 +116,12 @@ class Workflow:
             return "error", message
         boundary = run["analysis"]["boundary"]
         if boundary.get("status") == "no_event":
-            task_prototype = boundary.get("task_prototype") or {}
-            threshold = run["analysis"]["reliability"].get("physiology_confidence_threshold", 0.60)
-            if (boundary.get("reason_code") == "below_activation_threshold"
-                    and task_prototype.get("level") == 0 and task_prototype.get("confidence", 0) >= threshold
-                    and run["analysis"]["semantics"].get("sensation") is None):
+            if supports_task_negative(run["case"], boundary, run["analysis"]["semantics"], run["analysis"]["evidence"]):
                 run["status"] = "NO_DISCOMFORT"
-                return "completed", "Synthetic task-level baseline found no localized discomfort event."
-            run["recovery_reasons"].append("No sufficiently supported localized event interval.")
-            return "warning", run["recovery_reasons"][-1]
+                return "completed", "The task baseline and current explicit denial support a task-level negative."
+            reasons = run["analysis"]["reliability"].get("reasons") or ["No sufficiently supported localized event interval."]
+            run["recovery_reasons"].extend(reasons)
+            return "warning", "; ".join(reasons)
         return "completed", f"Computed evidence window {boundary['start']}–{boundary['end']} s."
 
     def _ground(self, run):
@@ -189,8 +191,6 @@ class Workflow:
             run["validated_recovery_actions"] = list(dict.fromkeys(
                 attempt["action"] for attempt in run["recovery_attempts"]
             ))
-        elif status == "UNRESOLVED":
-            run["candidates"][-1]["outcome"] = "blocked"
         return self._record_validation(run, status, solution["message"])
 
     @staticmethod
@@ -214,16 +214,18 @@ class Workflow:
     def _next_step(self, state):
         run = state["run"]
         budget = run["execution"]
-        if run["status"] in {"VALID", "NO_DISCOMFORT"}:
+        reconcile = run["status"] == "RECONCILE"
+        retry = run["status"] == "RECOVER" and run.get("recovery_action") == RETRY_SENSING
+        if not (reconcile or retry):
             return "persist"
-        required_steps = 2 if run["status"] == "RECONCILE" else 3
+        required_steps = 2 if reconcile else 3
         if budget["agent_steps"] + required_steps > MAX_TRANSITIONS:
             run["handoff_reason"] = "agent_budget_exhausted"
-        elif run["status"] == "RECONCILE":
+        elif reconcile:
             if budget["reconciliation_cycles"] < MAX_RECONCILIATIONS:
                 return "reconcile"
             run["handoff_reason"] = "reconciliation_budget_exhausted"
-        elif run["status"] == "RECOVER" and run.get("recovery_action") == RETRY_SENSING:
+        else:
             if budget["recovery_cycles"] < MAX_RECOVERIES:
                 return "recover"
             run["handoff_reason"] = "recovery_budget_exhausted"
@@ -250,7 +252,11 @@ class Workflow:
     def _recover(self, run):
         action = run.pop("recovery_action")
         known = action in self.storage.recovery_strategies()
-        run["recovery_attempts"].append({"action": action, "source": "workflow_memory" if known else "built_in"})
+        attempt = {"action": action, "source": "workflow_memory" if known else "built_in"}
+        if run["case"]["input_sha256"]:
+            attempt["input_sha256"] = run["case"]["input_sha256"]
+        run["recovery_attempts"].append(attempt)
+        run["case"]["input_sha256"] = {}
         run["execution"]["recovery_cycles"] += 1
         run["recovery_reasons"] = []
         return "completed", "Reopened the same synthetic inputs after a transient read interruption."
@@ -261,8 +267,13 @@ class Workflow:
             if run["status"] == "RECONCILE":
                 run["status"] = "UNRESOLVED"
             run["review_required"] = True
+            run["validation_steps"][-1]["next_action"] = "expert_handoff"
             for item in run["requirements"]:
                 item["status"] = "unresolved"
+            for candidate in run["candidates"]:
+                if candidate["outcome"] == "proposed":
+                    proven_infeasible = run["solver"]["status"] == "unsat" and not run.get("handoff_reason")
+                    candidate["outcome"] = "blocked" if proven_infeasible else "unresolved"
             run["handoff"] = {
                 "reason_code": run.pop("handoff_reason", "automatic_resolution_unavailable"),
                 "requirements": deepcopy(run["requirements"]),

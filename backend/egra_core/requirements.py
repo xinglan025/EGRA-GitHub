@@ -1,6 +1,10 @@
 """Formulation and reconciliation for the documented ordinal brace domain."""
 from dataclasses import dataclass
 
+from .context import product_boundary
+from .evidence import EXPECTED_SEMANTICS, build_event_package, grounding_issues
+from .report_semantics import extract_report
+
 
 @dataclass(frozen=True)
 class Rule:
@@ -81,7 +85,7 @@ def formulate(case, package, retrieval):
     }
 
 
-def draft_issues(requirements, package, evidence):
+def draft_issues(requirements, package, evidence, *, legacy=False):
     expected_ids = {item["id"] for item in evidence}
     issues, seen = [], set()
     if not requirements:
@@ -93,13 +97,18 @@ def draft_issues(requirements, package, evidence):
             issues.append(f"Unknown or duplicate requirement: {identifier}.")
             continue
         seen.add(identifier)
-        if (requirement.get("module"), requirement.get("parameter"), requirement.get("direction"),
-                requirement.get("design_goal"), requirement.get("rule_id")) != (
-                rule.module, rule.parameter, DIRECTIONS[rule.delta], rule.goal, rule.rule_id):
+        context = package["context"]
+        fields = {"module": rule.module, "parameter": rule.parameter, "direction": DIRECTIONS[rule.delta],
+                  "rule_id": rule.rule_id, "target": package["fields"]["location"]["value"],
+                  "origin": "reconciled" if rule is LINER else "direct", "configuration": context["configuration"],
+                  "side": context["side"], "activity": context["task"]}
+        if not legacy:
+            fields["design_goal"] = rule.goal
+        if any(requirement.get(key) != value for key, value in fields.items()):
             issues.append(f"Incomplete or unsupported adjustment: {identifier}.")
         linked = set(requirement.get("evidence_ids", []))
         expected = set(_evidence_ids(rule, package))
-        if not linked or linked != expected or not linked <= expected_ids:
+        if not expected or not expected <= linked <= expected_ids or (not legacy and expected != linked):
             issues.append(f"Missing or invalid linked evidence: {identifier}.")
     return issues
 
@@ -111,4 +120,81 @@ def rebuild_draft(case, package, draft, model):
         existing.get(rule.requirement_id) or _requirement(rule, case, package)
         for rule in RULES if model[rule.parameter] == rule.delta
     ]
+
+
+def _complete_validation_trace(run, version):
+    solver, trace = run["solver"], run["constraints"]
+    if solver["status"] != "sat" or solver["unsat_core"] or solver["trace"] != trace:
+        return False
+    required = {"H_DOMAIN", "E_CONTACT", "E_MIGRATION", "E_ADJUSTABLE",
+                "D3_STABILIZATION", "H_FIXED_LINER", "D5_NO_UNNEEDED_CHANGE"}
+    required.update(rule.rule_id for rule in RULES)
+    if version == 2:
+        required.update(f"DRAFT_{rule.parameter.upper()}" for rule in RULES)
+        last = run["validation_steps"][-1]
+        if last["status"] != "VALID" or last["solver_status"] != "sat" or last["constraints"] != trace:
+            return False
+        drafts = run["drafts"]
+        if not drafts or last["draft_version"] != len(drafts) or drafts[-1]["version"] != last["draft_version"]:
+            return False
+        validated_draft = [{**item, "status": "validated"} for item in drafts[-1]["requirements"]]
+        if validated_draft != run["requirements"]:
+            return False
+    identifiers = {item["id"] for item in trace}
+    validations = [stage for stage in run["stages"] if stage["name"] == "validate"]
+    return (bool(validations) and validations[-1]["status"] == "completed"
+            and len(identifiers) == len(trace) and required <= identifiers
+            and all(item["satisfied"] is True for item in trace))
+
+
+def _confirmed_adjustments_match(run, package, version):
+    case, analysis = run["case"], run["analysis"]
+    boundary = product_boundary(case, analysis["semantics"])
+    if version == 2 and (run["context"]["product_boundary"]["modules"] != boundary["modules"]
+                         or run["event_package"] != package):
+        return False
+    expected = RULES if case["participant"]["prior_migration"] else (STRAP, CUSHION)
+    model = run["solver"]["model"]
+    deltas = {rule.parameter: rule.delta if rule in expected else 0 for rule in RULES}
+    if model != deltas or any(type(value) is not int for value in model.values()):
+        return False
+    requirements = run["requirements"]
+    by_id = {item["id"]: item for item in requirements}
+    if len(by_id) != len(requirements) or set(by_id) != {rule.requirement_id for rule in expected}:
+        return False
+    # The original serializer attached the union of relevant evidence and had no design_goal field.
+    return (all(boundary["modules"][rule.module]["adjustable"] and by_id[rule.requirement_id]["status"] == "validated"
+                for rule in expected)
+            and not draft_issues(requirements, package, analysis["evidence"], legacy=version == 1))
+
+
+def is_confirmable_snapshot(run):
+    """Check the stored decision and its supporting evidence before adding retrieval memory."""
+    try:
+        version = run.get("workflow_version", 1)
+        if type(version) is not int or version not in (1, 2) or run["status"] != "VALID":
+            return False
+        case, analysis = run["case"], run["analysis"]
+        if run["source_kind"] != "synthetic" or case["source_kind"] != "synthetic" or run["case_id"] != case["case_id"]:
+            return False
+        # Older snapshots predate temporal scope and may link genuine literals
+        # from a historical or resolved complaint.
+        current_report, _ = extract_report(case["raw_text"], case["side"])
+        if (any(current_report[field] != value for field, value in EXPECTED_SEMANTICS.items())
+                or current_report["reported_side"] not in (None, case["side"])):
+            return False
+        package = build_event_package(case, analysis)
+        return (not grounding_issues(case, package) and _complete_validation_trace(run, version)
+                and _confirmed_adjustments_match(run, package, version))
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        # Imported historical JSON may have missing fields or fields of the wrong type.
+        return False
+
+
+def snapshot_status(run):
+    """Display the stored outcome, subject to the same validation as confirmation."""
+    status = run.get("status") if isinstance(run, dict) else None
+    if status == "VALID":
+        return "VALID" if is_confirmable_snapshot(run) else "UNVERIFIED"
+    return status if status in ("UNRESOLVED", "RECOVER", "NO_DISCOMFORT") else "UNVERIFIED"
 

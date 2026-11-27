@@ -347,7 +347,7 @@ def test_empty_selected_window_fails_before_mean(dataset, monkeypatch):
     _, sensing = implementations()
     root, cases = dataset
     monkeypatch.setattr(sensing, "_localize", lambda case, signal: (
-        {"start": 25, "end": 26, "method": "invalid measured window"}, np.zeros(len(signal)), 1.0, True))
+        {"start": 25, "end": 26, "status": "localized", "method": "invalid measured window"}, np.zeros(len(signal)), 1.0))
     with pytest.raises(ValueError, match="selected|Selected|window|interval"):
         sensing.analyze_case(cases[0], root)
 
@@ -484,3 +484,108 @@ def test_flatlined_medial_signal_cannot_ground_no_discomfort(tmp_path, amplitude
                header="time_s,emg_medial,emg_lateral", comments="", fmt=("%.3f", "%.8f", "%.8f"))
     with pytest.raises(ValueError, match="baseline.*flat"):
         sensing.analyze_case(case, tmp_path)
+
+
+def run_observed_case(root, case):
+    from egra_core.storage import Storage
+    from egra_core.workflow import Workflow
+
+    store = Storage(root / "review.sqlite")
+    case = {"source_kind": "synthetic", "participant": {"prior_migration": True},
+            "product": {"liner_adjustable": True}, "task": "stair descent",
+            "configuration": "C2", "side": "left", **case}
+    return Workflow(root, store).run(case), store
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("下楼时没有压迫，膝关节活动正常。", "NO_DISCOMFORT"),
+    ("下楼时没有麻木。", "RECOVER"),
+    ("下楼时没有明显不适。", "RECOVER"),
+    ("下楼时没有压迫。", "RECOVER"),
+    ("下楼时未感到任何不适。", "NO_DISCOMFORT"),
+    ("以前左膝刺痛。现在下楼时没有任何不适。", "NO_DISCOMFORT"),
+    ("", "RECOVER"),
+    ("设备挺好。", "RECOVER"),
+    ("下楼时左膝剧烈疼痛。", "RECOVER"),
+    ("下楼梯时左膝内侧可能受到了压迫。", "RECOVER"),
+    ("下楼时没有压迫，但左膝仍然疼痛。", "RECOVER"),
+    ("没有压迫但膝盖发麻。", "RECOVER"),
+    ("下楼时没有压迫。之前左膝的刺痛尚未消失。", "RECOVER"),
+    ("下楼时没有压迫。左膝刺痛从昨天一直持续到下楼。", "RECOVER"),
+    ("以前左膝刺痛至今，现在下楼时没有压迫。", "RECOVER"),
+    ("以前下楼时没有压迫。", "RECOVER"),
+    ("右膝没有不适。", "RECOVER"),
+])
+def test_inactive_signal_requires_a_current_explicit_negative_report(tmp_path, text, expected):
+    case = grid_case(tmp_path, (4.5, 5.0))
+    run, _ = run_observed_case(tmp_path, {**case, "raw_text": text})
+    assert run["status"] == expected
+    assert run["review_required"] is (expected == "RECOVER")
+    assert run["analysis"]["reliability"]["risk"] is run["review_required"]
+    assert run["event_package"] is None
+    assert not run["requirements"]
+    if expected == "NO_DISCOMFORT":
+        report = run["analysis"]["semantics"]["discomfort_report"]
+        assert report["status"] == "explicitly_denied"
+        for span in report["spans"]:
+            assert text[span["start"]:span["end"]] == span["text"]
+
+
+@pytest.mark.parametrize("task", [None, "level walking"])
+def test_task_negative_cannot_bypass_the_recorded_task(tmp_path, task):
+    case = grid_case(tmp_path, (4.5, 5.0))
+    run, _ = run_observed_case(tmp_path, {**case, "task": task, "raw_text": "下楼时没有任何不适。"})
+    assert run["status"] == "RECOVER"
+    assert run["review_required"]
+
+
+def test_activity_elsewhere_in_recording_precludes_a_task_wide_negative(tmp_path):
+    case = grid_case(tmp_path, (4.5, 5.0), [(8.0, 9.0, 4.0)])
+    run, _ = run_observed_case(tmp_path, {**case, "raw_text": "下楼时没有任何不适。"})
+    assert run["status"] == "RECOVER"
+    boundary = run["analysis"]["boundary"]
+    assert boundary["start"] is None and boundary["end"] is None
+    assert boundary["task_peak"]["start"] == 8
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("下楼梯时，左膝内侧接触处的压迫已消失，绑带太紧的问题已解决。", "RECOVER"),
+    ("以前下楼梯时，左膝内侧接触处有压迫，绑带太紧。现在膝关节活动正常。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处有压迫，绑带太紧的问题已解决。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处有压迫，绑带太紧。现在这些症状都消失了。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处有压迫，绑带太紧。现在完全恢复了。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处有压迫，绑带太紧。现在只剩刺痛。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处受过压迫，绑带太紧，调整之后没有再发生。", "RECOVER"),
+    ("下楼梯时，左膝内侧接触处有压迫。调整之后左膝内侧仍有压迫，绑带过紧。", "VALID"),
+    ("下楼梯时，左膝内侧接触处的压迫是上次佩戴时出现的，本次绑带太紧。", "RECOVER"),
+    ("以前左膝内侧没有压迫。现在下楼梯时，左膝内侧接触处有压迫，绑带太紧。", "VALID"),
+])
+def test_current_event_requires_current_pressure_and_strap_evidence(tmp_path, text, expected):
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], "4.25,0.96,3,0,0,0,0,0\n")
+    run, store = run_observed_case(tmp_path, {**case, "raw_text": text})
+    assert run["status"] == expected
+    if expected == "RECOVER":
+        assert not run["requirements"]
+        with pytest.raises(ValueError, match="VALID"):
+            store.confirm(run["run_id"], "confirm")
+
+
+def test_unlocalized_sustained_rms_keeps_coarse_anchor_diagnostic_only(tmp_path):
+    case = grid_case(tmp_path, (4, 8))
+    del case["localization_mode"]
+    t = np.arange(12000) / 1000
+    amplitude = np.where((t >= 4) & (t < 8), 0.155, 0.06 + 0.048 * np.sin(2 * np.pi * t / 2.5))
+    signal = amplitude * np.sin(2 * np.pi * 85 * t)
+    np.savetxt(tmp_path / case["signal_path"], np.column_stack((t, signal, signal)), delimiter=",",
+               header="time_s,emg_medial,emg_lateral", comments="", fmt="%.8f")
+    run, store = run_observed_case(tmp_path, case)
+    assert run["status"] == "RECOVER"
+    boundary = run["analysis"]["boundary"]
+    assert boundary["coarse_anchor"] == case["anchor"]
+    assert (boundary["start"], boundary["end"]) == (None, None)
+    assert boundary["reason_code"] == "no_sustained_activation"
+    assert run["analysis"]["physiology"]["severity"] is None
+    assert run["event_package"] is None
+    assert run["analysis"]["chart"]["times"]
+    with pytest.raises(ValueError, match="VALID"):
+        store.confirm(run["run_id"], "confirm")

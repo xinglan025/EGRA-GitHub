@@ -14,6 +14,8 @@ python -m venv .venv
 node .\tests\test_restored_frontend.cjs
 ```
 
+With a configured Python environment, locally available Playwright and Chrome, run `node tools/verify_browser.cjs .` for an optional browser check of a fresh checkout.
+
 For an isolated browser replay, open a new PowerShell terminal and run the commands below. Startup generates synthetic inputs and an empty SQLite database. When Uvicorn is ready, open `http://127.0.0.1:8767/`.
 
 ```powershell
@@ -24,9 +26,11 @@ $env:PYTHONPATH = Join-Path (Get-Location) 'backend'
 .\.venv\Scripts\python.exe -m uvicorn egra_core.main:app --host 127.0.0.1 --port 8767
 ```
 
+## Case replay and checks
+
 | Case or check | Expected observation |
 |---|---|
-| Synthetic `A24` | Two initial changes. The validator reports `RECONCILE`, Z3 selects liner retention as compensation, then the same validator returns `VALID` with three evidence-linked requirements. |
+| Synthetic `A24` | The initial draft reduces strap preload and increases cushion contact area. The validator reports `RECONCILE`. Z3 selects liner retention to maintain stability, and revalidation returns `VALID` with three evidence-linked requirements. |
 | Confirm `A24`, then run `FACE_MISSING` | The run uses the matched route and records its historical source. Facial consistency is undetermined and the result is flagged for review. |
 | `LOCKED_LINER` | `UNRESOLVED` with the conflicting product limit and retention constraint. The record contains an expert handoff and confirmation is disabled. |
 | `test_grid_replay_from_actual_input_files` | 1.0 s windows on a 0.5 s grid with a ±1.0 s expanded anchor. Also checks inactive signal, a missing anchor and contradictory laterality. |
@@ -68,4 +72,10 @@ The 3D view is optional. To build its schematic model locally, install the build
 - **Section 4.** Reproducing the participant-level experiments requires the corresponding original inputs, fold definitions, trained Attention-MIL, TS2Vec and BERT-CRF artifacts, OpenFace outputs, BGE calibration and the stated DeepSeek settings. This replay uses deterministic skills and SQLite and verifies software behavior on synthetic known answers. [Official TS2Vec implementation](https://github.com/zhihanyue/ts2vec) · [Attention-MIL reference implementation](https://github.com/AMLab-Amsterdam/AttentionDeepMIL)
 
 See [THIRD_PARTY.md](../THIRD_PARTY.md) for dependencies and licenses.
+
+## Evidence and review
+
+When sustained-RMS analysis finds no measured activation, the case enters evidence recovery. The recorded coarse anchor remains available for diagnosis. A task-level negative in candidate-grid mode requires a confident physiological baseline and a current statement denying discomfort.
+
+Each sensing attempt fingerprints the signal, AU and calibration bytes it actually reads. Historical media must match their stored fingerprints. The selected face also requires agreement between the observed and recorded frame times. Refreshing a saved run retrieves its latest human decision. An offline refresh retains the cached snapshot and disables review writes.
 

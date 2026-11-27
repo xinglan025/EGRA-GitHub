@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { loadBrace } from './native-brace.mjs?v=legacy-content-1';
+import { braceProfile } from './brace-profile.mjs';
 
 const host = document.getElementById('orthosis-canvas');
 const fallback = document.getElementById('model-fallback');
@@ -10,16 +11,27 @@ const spin = document.getElementById('model-spin');
 const reset = document.getElementById('model-reset');
 const partButtons = [...document.querySelectorAll('[data-model-part]')];
 
+document.getElementById('model-title').textContent = braceProfile.title;
+document.getElementById('model-provenance').textContent = braceProfile.provenance;
+document.getElementById('model-source').textContent = braceProfile.source;
+document.getElementById('model-mapping').textContent = braceProfile.mapping;
+const modelDownload = document.getElementById('model-download');
+
 async function initializeViewer() {
   // Load/validate the actual assembly before allocating WebGL resources.
-  const model = await loadBrace();
+  const model = await loadBrace(braceProfile.url);
   if (!model) {
     host.dataset.modelState = 'unavailable';
+    host.dataset.highlightedPart = 'none';
+    pin.hidden = true;
     fallback.textContent = 'Optional 3D model can be generated locally.';
+    fallback.hidden = false;
     document.getElementById('model-part-status').textContent = 'Optional 3D model not loaded';
     return;
   }
-  const { root, groups, materials } = model;
+  modelDownload.href = braceProfile.url;
+  modelDownload.hidden = false;
+  const { root, groups } = model;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.shadowMap.enabled = true;
@@ -71,8 +83,7 @@ async function initializeViewer() {
     anchors[id] = anchor;
   }
 
-  function annotate() {
-    const presentation = window.CaseAnalysis.partPresentation(selectedPart,page.dataset.requirementState === 'valid');
+  function annotate(presentation) {
     if (!presentation.group) { pin.hidden = true; return; }
     const v = anchors[presentation.group].clone().project(camera);
     const w = host.clientWidth, h = host.clientHeight;
@@ -82,16 +93,18 @@ async function initializeViewer() {
     pin.style.transform = `translate(${x - 14}px, ${y - 14}px)`;
   }
   function render() {
-    if (disposed || !visible) return;
-    const presentation = window.CaseAnalysis.partPresentation(selectedPart,page.dataset.requirementState === 'valid');
+    if (disposed || host.dataset.modelState === 'unavailable') return;
+    const presentation = window.CaseAnalysis.currentPartPresentation(selectedPart);
     window.CaseAnalysis.applyPartHighlight(groups,presentation);
     host.dataset.highlightedPart = presentation.group || 'none';
-    annotate(); renderer.render(scene, camera);
+    if (!presentation.group) pin.hidden = true;
+    if (!visible) return;
+    annotate(presentation); renderer.render(scene, camera);
   }
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
     visible = w > 0 && h > 0;
-    if (!visible) { stopRotation(); return; }
+    if (!visible) { stopRotation(); render(); return; }
     renderer.setSize(w, h, false);
     // Keep the whole orthosis in the narrow third column at either capture size.
     const aspect = w / h;
@@ -100,14 +113,19 @@ async function initializeViewer() {
     camera.top = height / 2; camera.bottom = -height / 2;
     camera.updateProjectionMatrix(); render();
   }
+  function updatePartStatus() {
+    const presentation = window.CaseAnalysis.currentPartPresentation(selectedPart);
+    document.getElementById('model-part-status').textContent = presentation.status;
+    document.getElementById('model-part-dot').style.background = presentation.group ? '#cd574a' : '#91a0a5';
+    document.querySelectorAll('[data-requirement]').forEach(card => card.classList.toggle('is-inspected',card.dataset.requirement === selectedPart));
+  }
+
   function choosePart(id) {
     if (!['strap','cushion','liner'].includes(id)) return;
     selectedPart = id;
     host.dataset.selectedPart = id;
-    document.getElementById('model-part-status').textContent = window.CaseAnalysis.partPresentation(id,page.dataset.requirementState === 'valid').status;
-    document.getElementById('model-part-dot').style.background = id === 'liner' || page.dataset.requirementState !== 'valid' ? '#91a0a5' : '#cd574a';
+    updatePartStatus();
     partButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.modelPart === id)));
-    document.querySelectorAll('[data-requirement]').forEach(card => card.classList.toggle('is-inspected',card.dataset.requirement === id));
     render();
   }
   function stopRotation() {
@@ -169,12 +187,12 @@ async function initializeViewer() {
   const resizeObserver = new ResizeObserver(resize); resizeObserver.observe(host);
   const outcomeParts = { selected: 'strap', alternative: 'cushion' };
   const stateObserver = new MutationObserver(records => {
+    if (host.dataset.modelState === 'unavailable') return;
     if (!page.classList.contains('state-complete')) stopRotation();
     if (records.some(record => record.attributeName === 'data-active-candidate')) {
       choosePart(outcomeParts[page.dataset.activeCandidate] || 'strap');
     }
-    document.getElementById('model-part-status').textContent = window.CaseAnalysis.partPresentation(selectedPart,page.dataset.requirementState === 'valid').status;
-    document.getElementById('model-part-dot').style.background = selectedPart === 'liner' || page.dataset.requirementState !== 'valid' ? '#91a0a5' : '#cd574a';
+    updatePartStatus();
     resize();
   });
   stateObserver.observe(page, { attributes: true, attributeFilter: ['class', 'data-requirement-state', 'data-active-candidate'] });
@@ -182,6 +200,10 @@ async function initializeViewer() {
   renderer.domElement.addEventListener('webglcontextlost', event => {
     event.preventDefault(); stopRotation(); pin.hidden = true;
     host.dataset.modelState = 'unavailable';
+    host.dataset.highlightedPart = 'none';
+    document.getElementById('model-part-status').textContent = '3D view unavailable';
+    document.getElementById('model-part-dot').style.background = '#91a0a5';
+    document.querySelectorAll('[data-requirement].is-inspected').forEach(card => card.classList.remove('is-inspected'));
     fallback.textContent = '3D view interrupted. Reload to restore.'; fallback.hidden = false;
     [spin, reset, ...partButtons].forEach(button => { button.disabled = true; });
   });
@@ -192,18 +214,16 @@ async function initializeViewer() {
     disposed = true; resizeObserver.disconnect(); stateObserver.disconnect();
     controls.dispose();
     root.traverse(object => { if (object.isMesh) { object.geometry.dispose(); object.material.dispose(); } });
-    Object.values(materials).forEach(material => material.dispose());
     floor.geometry.dispose(); floor.material.dispose(); renderer.dispose();
   });
   [spin, reset, ...partButtons].forEach(button => { button.disabled = false; });
   fallback.hidden = true; host.dataset.modelState = 'ready';
-  document.getElementById('model-download').hidden = false;
   choosePart(outcomeParts[page.dataset.activeCandidate] || 'strap'); resize();
 }
 
 try { await initializeViewer(); }
 catch (error) {
-  host.dataset.modelState = 'unavailable'; pin.hidden = true;
+  host.dataset.modelState = 'unavailable'; host.dataset.highlightedPart = 'none'; pin.hidden = true;
   fallback.textContent = '3D view unavailable in this browser.';
   fallback.hidden = false;
   console.warn('Orthosis viewer unavailable:', error.message);

@@ -91,7 +91,8 @@
         ...(graphAvailable ? {} : { boundary: "unavailable" }),
       },
     }));
-    const selectedCandidate = graphAvailable
+    const selectable = graphAvailable && model.valid !== false;
+    const selectedCandidate = selectable
       ? candidates.find((candidate) => candidate.outcome === "selected")
       : null;
     const requirement = model.validatedRequirement || {};
@@ -100,7 +101,7 @@
       event: {
         window: event.window || "Event window unavailable",
         summary: event.summary || "Event summary unavailable",
-        semantics: ["location", "activity", "sensation", "severity"].map((id) => ({
+        semantics: ["location", "trigger_phase", "sensation", "severity"].map((id) => ({
           id,
           label: event[id] || "Not loaded",
         })),
@@ -110,7 +111,7 @@
       productGraph: graphAvailable ? model.productGraph : null,
       constraintGates: Array.isArray(model.constraintGates) ? model.constraintGates : [],
       candidates,
-      requirements: graphAvailable ? (model.requirements || []).filter(r => candidates.some(c =>
+      requirements: selectable ? (model.requirements || []).filter(r => candidates.some(c =>
         c.id === r.id && c.outcome === 'selected' && model.constraintGates?.length &&
         model.constraintGates.every(g => ['pass','support'].includes(c.gates[g.id])))) : [],
       boundaryState: graphAvailable ? null : "Boundary graph unavailable",
@@ -126,13 +127,14 @@
     };
   }
 
-  function partPresentation(id, valid) {
+  function partPresentation(id, valid, requirementIds) {
     const targets = {
       strap: {group:'strap',pin:'01',status:'01 Strap · Preload ↓'},
       cushion: {group:'cushion',pin:'02',status:'02 Cushion pad · Contact area ↑'},
       liner: {group:null,pin:null,status:'03 Anti-slip liner · No mapped mesh'},
     };
     if (!valid) return {group:null,pin:null,status:'No valid requirement'};
+    if (requirementIds && !requirementIds.includes(id)) return {group:null,pin:null,status:'No validated adjustment for this component'};
     return targets[id] || {group:null,pin:null,status:'No adjustment target'};
   }
 
@@ -209,15 +211,8 @@
   function hydrateRequirement() {
     const requirement = viewModel.requirement;
     const valid = viewModel.requirementState === "Valid";
-    document.getElementById("requirement-module").textContent = requirement.path[0] || "No valid requirement";
-    document.getElementById("requirement-parameter").textContent = requirement.path[1] || "";
-    document.getElementById("requirement-direction").textContent = requirement.path[2] || "";
-    document.getElementById("requirement-goal").textContent = requirement.goal;
-    document.getElementById("requirement-preservation").textContent = requirement.preservation;
-    document.getElementById("requirement-evidence").textContent = requirement.evidence;
     document.getElementById("requirement-trace").textContent = valid ? `Trace ${requirement.trace}` : requirement.trace;
-    document.querySelector(".requirement-path").setAttribute("aria-label", requirement.path.join(", ") || viewModel.requirementState);
-    document.getElementById("requirement-state").lastChild.textContent = valid ? "VALID" : caseModel.actualStatus || "READY";
+    document.getElementById("requirement-state").lastChild.textContent = caseModel.actualStatus;
     page.dataset.requirementState = valid ? "valid" : "unavailable";
     document.getElementById("trace-detail-0").textContent = requirement.details[0] || viewModel.requirementState;
     document.getElementById("trace-detail-1").textContent = requirement.details[1] || "";
@@ -232,19 +227,13 @@
       const adjustment = document.createElement('div'); adjustment.className = 'final-adjustment';
       adjustment.textContent = `${item.parameter} ${item.direction === 'Decrease' ? '↓' : '↑'}`;
       const goal = document.createElement('p'); goal.textContent = item.goal;
-      const actual = global.EGRA_CURRENT_RUN?.requirements?.find(r => r.id === item.backendId);
+      const actual = item.record;
       if (actual) card.title = `${actual.target} · ${actual.module} · ${actual.parameter} · ${actual.direction}\n${actual.reason}\nEvidence: ${actual.evidence_ids.join(' + ')}\n${actual.rule_id} · ${actual.origin}`;
       card.append(heading,adjustment,goal); cards.append(card);
     });
   }
 
-  const reducedMotion = global.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
-
-  let currentPhase = 0;
   let chartProgress = 0;
-  let running = false;
-  let timers = [];
-  let animationFrame = 0;
   let activeContext = normalizeContext(global.location.search);
   let activeOutcome = normalizeCandidate(global.location.search);
 
@@ -255,7 +244,7 @@
     if (viewModel.productGraph) {
       graph.hidden = false;
       unavailable.hidden = true;
-      document.getElementById("graph-state").textContent = "Selected path";
+      document.getElementById("graph-state").textContent = viewModel.requirementState === 'Valid' ? 'Selected path' : 'No validated path';
       const graphState = global.SolverVisuals.deriveBoundaryState(viewModel.productGraph, viewModel.requirementState === 'Valid' ? candidate?.id || 'strap' : 'none');
       global.SolverVisuals.renderBoundaryGraph(graph, graphState);
     } else {
@@ -264,16 +253,6 @@
       unavailable.textContent = viewModel.boundaryState;
       document.getElementById("graph-state").textContent = viewModel.boundaryState;
     }
-    const paths = global.SolverVisuals.deriveSolverPaths(
-      viewModel.candidates,
-      viewModel.constraintGates
-    );
-    global.SolverVisuals.renderSolverFlow(
-      document.getElementById("solver-flow"),
-      paths,
-      viewModel.constraintGates,
-      activeOutcome
-    );
   }
 
   function replaceQueryState(key, value) {
@@ -302,28 +281,9 @@
 
   function selectCandidate(outcome, updateUrl = true) {
     activeOutcome = CANDIDATE_OUTCOMES.includes(outcome) ? outcome : "selected";
-    page.dataset.activeCandidate = activeOutcome;
-    document.querySelectorAll("[data-candidate]").forEach((button) => {
-      const pressed = button.dataset.candidate === activeOutcome;
-      button.setAttribute("aria-pressed", String(pressed));
-      button.classList.toggle("is-active", pressed);
-    });
+    if (page.dataset.activeCandidate !== activeOutcome) page.dataset.activeCandidate = activeOutcome;
     if (updateUrl) replaceQueryState("candidate", activeOutcome);
     renderSolverVisuals();
-  }
-
-  function setSolverStep(step) {
-    page.dataset.solverStep = step;
-    const label =
-      step === "selection" && viewModel.requirementState !== "Valid"
-        ? "UNAVAILABLE"
-        : step === "reconcile"
-        ? "RECONCILING"
-        : step === "selection"
-          ? "RECONCILED"
-          : step.toUpperCase();
-    document.getElementById("solver-state").textContent = label;
-    document.getElementById("reconcile-state").textContent = label;
   }
 
   function hydrateContextDetails() {
@@ -435,7 +395,7 @@
       ctx.fillText(label, px, plotBottom + 8);
     });
 
-    if (currentPhase >= 1 && data?.peakWindow) {
+    if (Number.isFinite(data?.peakWindow?.start) && Number.isFinite(data?.peakWindow?.end)) {
       const start = Math.max(plotLeft, x(data.peakWindow.start));
       const end = Math.min(plotRight, x(data.peakWindow.end));
       ctx.fillStyle = "rgba(15, 123, 115, 0.10)";
@@ -471,129 +431,64 @@
     ctx.strokeRect(plotLeft, plotTop, plotWidth, plotHeight);
   }
 
-  function animateChart(target) {
-    cancelAnimationFrame(animationFrame);
-    const startValue = chartProgress;
-    const duration = reducedMotion ? 80 : 900;
-    const startedAt = performance.now();
-    function frame(now) {
-      const elapsed = Math.min(1, (now - startedAt) / duration);
-      const eased = 1 - Math.pow(1 - elapsed, 3);
-      drawSemgChart(startValue + (target - startValue) * eased);
-      if (elapsed < 1) animationFrame = requestAnimationFrame(frame);
-    }
-    animationFrame = requestAnimationFrame(frame);
-  }
-
-  function updatePhaseRail(phase) {
-    const completion = phase <= 0 ? 0 : ((phase - 1) / 3) * 100;
-    if (progress) progress.style.width = `${completion}%`;
-    phaseNodes.forEach((node) => {
-      const index = Number(node.dataset.phaseNode);
-      node.classList.toggle("is-complete", index < phase || phase === 4);
-      node.classList.toggle("is-current", index === phase && phase < 4);
+  function updatePhaseRail(rail) {
+    progress.style.width = `${rail?.progress || 0}%`;
+    phaseNodes.forEach((node, index) => {
+      const stage = rail?.stages?.[index];
+      node.classList.toggle("is-complete", stage?.status === "completed");
+      node.classList.remove("is-current");
+      node.dataset.stageStatus = stage?.status || "pending";
+      node.title = stage ? `${stage.name} · ${stage.status} · ${stage.elapsed_ms} ms\n${stage.message}` : "No stored stage";
+      node.setAttribute("aria-label", `${node.querySelector("strong").textContent}: ${stage?.status || "pending"}`);
     });
   }
 
-  function revealPhase(phase) {
-    reveals.forEach((element) => {
-      const revealAt = Number(element.dataset.phase || 99);
-      element.classList.toggle("is-visible", revealAt <= phase);
-    });
-  }
-
-  function setPhase(phase, status) {
-    currentPhase = phase;
-    page.dataset.phase = String(phase);
-    if (status) analysisStatus.textContent = status;
-    updatePhaseRail(phase);
-    revealPhase(phase);
-    if (phase === 1) animateChart(0.48);
-    if (phase === 2) animateChart(1);
-    if (phase === 4) completeAnalysis(status);
-  }
-
-  function completeAnalysis(status) {
-    timers.forEach((timer) => clearTimeout(timer));
-    timers = [];
-    running = false;
-    currentPhase = 4;
-    page.dataset.phase = "4";
-    page.classList.remove("state-ready", "state-running");
-    page.classList.add("state-complete");
-    revealPhase(4);
-    updatePhaseRail(4);
-    drawSemgChart(1);
-    selectContext(normalizeContext(global.location.search), false);
-    selectCandidate(normalizeCandidate(global.location.search), false);
-    setSolverStep("selection");
-    const valid = viewModel.requirementState === "Valid";
-    if (caseState) caseState.textContent = valid ? "VALID" : caseModel.actualStatus || "READY";
-    if (analysisStatus) analysisStatus.textContent = status || (valid ? "Requirement valid" : "No valid requirement");
-    if (trigger) trigger.disabled = false;
-    if (triggerLabel) triggerLabel.textContent = "Run Analysis";
-  }
-
-  function resetAnalysis() {
-    timers.forEach((timer) => clearTimeout(timer));
-    timers = [];
-    cancelAnimationFrame(animationFrame);
-    running = false;
-    currentPhase = 0;
-    page.dataset.phase = "0";
-    page.dataset.solverStep = "";
-    page.classList.remove("state-running", "state-complete");
-    page.classList.add("state-ready");
-    revealPhase(0);
-    updatePhaseRail(0);
-    drawSemgChart(0.16);
-    if (caseState) caseState.textContent = "READY";
-    if (analysisStatus) analysisStatus.textContent = "Synthetic inputs loaded · ready to analyze";
-    document.getElementById("solver-state").textContent = "READY";
-    document.getElementById("reconcile-state").textContent = "READY";
-    if (trigger) trigger.disabled = false;
-    if (triggerLabel) triggerLabel.textContent = "Run Analysis";
+  function showRun(run) {
+    page.classList.remove('state-running');
+    page.classList.toggle('state-ready', !run);
+    page.classList.toggle('state-complete', Boolean(run));
+    page.dataset.phase = run ? '4' : '0';
+    page.dataset.solverStep = run ? 'selection' : '';
+    reveals.forEach(element => element.classList.toggle('is-visible', Boolean(run)));
+    updatePhaseRail(caseModel.phaseRail);
+    drawSemgChart(run ? 1 : 0);
+    caseState.textContent = caseModel.actualStatus;
+    const elapsed = Array.isArray(run?.stages) ? run.stages.map(stage => stage?.elapsed_ms).filter(Number.isFinite) : [];
+    const timing = elapsed.length ? ` · ${elapsed.reduce((total, ms) => total + ms, 0).toFixed(1)} ms` : '';
+    analysisStatus.textContent = run ? `${caseModel.actualStatus} · saved result${timing}` : 'Synthetic inputs loaded · ready to analyze';
+    const reconciled = viewModel.requirements.some(item => item.grounding === 'reconciled');
+    document.getElementById('solver-state').textContent = reconciled ? 'RECONCILED' : caseModel.actualStatus;
+    trigger.disabled = false;
+    triggerLabel.textContent = 'Run Analysis';
   }
 
   function setRun(run, selectedCase) {
     global.EGRA_CURRENT_RUN = run;
     const adapted = global.RunAdapter.adaptRun(run,selectedCase);
     caseModel = adapted.model; data = adapted.data;
-    global.EGRA_CASE_MODEL = caseModel;
     viewModel = deriveViewModel(caseModel);
     hydrateSemanticModel();
     selectContext(activeContext,false);
     selectCandidate(activeOutcome,false);
     global.MechanismPaths?.render(caseModel);
-    if (run) {
-      completeAnalysis(`${run.status} · saved result · ${run.stages?.reduce((sum,stage)=>sum+(stage.elapsed_ms || 0),0).toFixed(1)} ms`);
-      const reconciled = run.requirements?.some(item => item.origin === 'reconciled');
-      const solverStatus = adapted.valid && reconciled ? 'RECONCILED' : run.status;
-      document.getElementById('solver-state').textContent = solverStatus;
-      document.getElementById('reconcile-state').textContent = solverStatus;
-      // The rail summarizes stored stage results after the synchronous request.
-      const names = ['localize','ground','formulate','validate'];
-      phaseNodes.forEach((node,index)=>{
-        const stage = run.stages?.findLast(item=>item.name===names[index]);
-        node.classList.toggle('is-complete',stage?.status==='completed');
-        node.classList.remove('is-current');
-        node.title=stage ? `${stage.name} · ${stage.status} · ${stage.elapsed_ms} ms\n${stage.message}` : 'Stage not returned';
-      });
-    } else resetAnalysis();
-    canvas?.setAttribute('aria-label',run?.analysis?.chart ? `${run.analysis.chart.channel}: actual synthetic signal, ${run.analysis.chart.times.length} display points; measured window ${viewModel.event.window}` : 'Signal appears after analysis');
+    showRun(run);
+    const chart = run?.analysis?.chart;
+    canvas?.setAttribute('aria-label',chart?.times?.length ? `${chart.channel}: actual synthetic signal, ${chart.times.length} display points; measured window ${viewModel.event.window}` : 'Signal unavailable');
     return adapted;
   }
 
   function setPending(pending, message) {
-    running = pending;
     trigger.disabled = pending;
     triggerLabel.textContent = pending ? 'Analysis in progress…' : 'Run Analysis';
     if (pending) {
       page.classList.remove('state-ready','state-complete'); page.classList.add('state-running');
       page.dataset.requirementState='unavailable';
       caseState.textContent='PENDING'; analysisStatus.textContent=message || 'Waiting for the offline workflow response';
-      updatePhaseRail(0);
-    } else page.classList.remove('state-running');
+      updatePhaseRail();
+    } else if (page.classList.contains('state-running')) {
+      page.classList.remove('state-running');
+      page.classList.add(page.dataset.phase === '4' ? 'state-complete' : 'state-ready');
+    }
   }
   traceTrigger.addEventListener("click", () => {
     const expanded = traceTrigger.getAttribute("aria-expanded") === "true";
@@ -616,26 +511,20 @@
       document.querySelector(`[data-context="${CONTEXT_IDS[next]}"]`).focus();
     });
   });
-  document.querySelectorAll("[data-candidate]").forEach((button) => {
-    button.addEventListener("click", () => selectCandidate(button.dataset.candidate));
-  });
   global.addEventListener("resize", () => drawSemgChart(chartProgress));
-  hydrateSemanticModel();
-  hydrateContextDetails();
-  selectContext(activeContext, false);
-  selectCandidate(activeOutcome, false);
-  resetAnalysis();
+  setRun(null);
 
   global.CaseAnalysis = {
     ...publicApi,
-    resetAnalysis,
+    currentPartPresentation(id) {
+      return partPresentation(id, page.dataset.requirementState === 'valid', viewModel.requirements.map(item => item.id));
+    },
+    resetAnalysis: () => setRun(null),
     setRun,
     setPending,
-    setPhase,
     drawSemgChart,
     selectContext,
     selectCandidate,
-    setSolverStep,
     renderSolverVisuals,
   };
 })(typeof window !== "undefined" ? window : globalThis);

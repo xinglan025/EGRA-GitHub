@@ -7,6 +7,7 @@ __pycache__/
 /datasets/
 /frontend/assets/models/*.glb
 /server.pid
+/server-*.pid
 *.log
 *.sqlite
 *.sqlite3
