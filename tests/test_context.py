@@ -1,0 +1,137 @@
+import pytest
+
+from egra_core.context import product_boundary, retrieve_cases
+
+
+CURRENT_CASE = {
+    "configuration": "C2", "task": "level walking", "side": "right",
+    "product": {"model": "LLKJ-A", "liner_adjustable": True},
+    "participant": {"prior_migration": True},
+}
+CURRENT_SEMANTICS = {
+    "location": "medial knee contact", "sensation": "pressure",
+    "activity": "right-limb weight-bearing", "factor": "strap pressure",
+}
+
+
+def confirmed(run_id, **overrides):
+    return {
+        "run_id": run_id, "case_id": f"CASE-{run_id}",
+        "configuration": "C2", "task": "level walking", "side": "right",
+        "product": {"model": "LLKJ-A", "liner_adjustable": True},
+        "participant": {"prior_migration": True},
+        "semantics": CURRENT_SEMANTICS.copy(),
+        "requirements": [{"module": "strap", "direction": "decrease"}],
+        "confirmation": {"decision": "confirm"}, **overrides,
+    }
+
+
+def test_retrieval_screens_for_confirmed_structurally_compatible_cases():
+    incompatible = [
+        confirmed("different-configuration", configuration="C1"),
+        confirmed("different-product", product={"model": "OTHER"}),
+        confirmed("other-region", semantics={**CURRENT_SEMANTICS, "location": "shin"}),
+        confirmed("other-sensation", semantics={**CURRENT_SEMANTICS, "sensation": "numbness"}),
+        confirmed("rejected", confirmation={"decision": "reject"}),
+        confirmed("not-confirmed", confirmation=None),
+        confirmed("declared", origin="declared_demo_reference"),
+    ]
+    alias = confirmed("pressure", semantics={
+        **CURRENT_SEMANTICS, "location": "medial peripatellar region", "sensation": "focal pressure",
+    })
+
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [*incompatible, alias])
+
+    assert result["status"] == "matched"
+    assert result["compatible_count"] == result["confirmed_count"] == 1
+    assert result["best_match"]["id"] == "pressure"
+    assert result["best_match"]["origin"] == "confirmed_memory"
+
+
+def test_retrieval_ranks_reusable_cases_and_preserves_adaptation_differences():
+    other_side = confirmed("z", task="stair descent", side="left", participant={"prior_migration": False})
+    other_phase = confirmed("a", semantics={**CURRENT_SEMANTICS, "activity": "other phase"})
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [other_phase, other_side])
+
+    assert [match["id"] for match in result["matches"]] == ["z", "a"]
+    assert {item["field"]: (item["current"], item["historical"]) for item in result["differences"]} == {
+        "task": ("level walking", "stair descent"),
+        "side": ("right", "left"),
+        "participant.prior_migration": (True, False),
+    }
+
+
+def test_retrieval_keeps_equal_score_order_stable():
+    second = confirmed("b")
+    first = confirmed("a")
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [second, first])
+
+    assert [match["id"] for match in result["matches"]] == ["a", "b"]
+
+
+def test_retrieval_prefers_matching_task_at_the_same_semantic_score():
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [
+        confirmed("a", task="stair descent"), confirmed("z"),
+    ])
+
+    assert result["best_match"]["id"] == "z"
+
+
+def test_retrieval_reuses_legacy_confirmed_record_with_known_configuration():
+    legacy = confirmed("legacy")
+    for field in ("task", "side", "product", "configuration"):
+        del legacy[field]
+    legacy["requirements"][0].update(configuration="C2", activity="level walking", side="left")
+
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [legacy])
+
+    assert result["best_match"]["id"] == "legacy"
+    assert {change["field"] for change in result["differences"]} == {"side"}
+
+
+@pytest.mark.parametrize("memory", [
+    [],
+    [confirmed("unknown-config", configuration=None)],
+    [confirmed("weak-overlap", semantics={
+        **CURRENT_SEMANTICS, "activity": "other phase", "factor": "cushion position",
+    })],
+])
+def test_retrieval_reports_unmatched_without_usable_confirmed_hit(memory):
+    result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, memory)
+
+    assert result["status"] == "unmatched"
+    assert result["matches"] == []
+    assert result["best_match"] is None
+    assert result["differences"] == []
+
+
+def test_product_boundary_uses_current_model_configuration_and_side():
+    result = product_boundary(CURRENT_CASE, CURRENT_SEMANTICS)
+
+    assert result["configuration"] == "C2"
+    assert result["product_model"] == "LLKJ-A"
+    assert result["location"] == "medial knee contact"
+    assert result["side"] == "right"
+    assert result["modules"]["strap"]["directions"] == ["decrease", "retain", "increase"]
+    assert result["modules"]["hinge"]["directions"] == ["retain"]
+    assert result["modules"]["liner"]["adjustable"] is True
+    assert any(item["id"] == "H_RETENTION_DEPENDENCY" for item in result["constraints"])
+
+
+def test_product_boundary_fixed_liner_cannot_be_adjusted():
+    case = {**CURRENT_CASE, "product": {"liner_adjustable": False}}
+    result = product_boundary(case, CURRENT_SEMANTICS)
+
+    assert result["modules"]["liner"]["installed"] is True
+    assert result["modules"]["liner"]["directions"] == ["retain"]
+    assert any(item["id"] == "H_FIXED_LINER" for item in result["constraints"])
+
+
+def test_product_boundary_distinguishes_absent_parts_from_fixed_parts():
+    product = {"liner_adjustable": True, "installed_modules": ["strap", "hinge"]}
+    result = product_boundary({**CURRENT_CASE, "product": product}, CURRENT_SEMANTICS)
+
+    assert result["modules"]["liner"]["installed"] is False
+    assert result["modules"]["liner"]["directions"] == []
+    assert result["modules"]["cushion"]["installed"] is False
+    assert result["modules"]["strap"]["installed"] is True

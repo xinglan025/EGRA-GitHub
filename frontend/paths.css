@@ -1,0 +1,38 @@
+/* Compact candidate-path surface layered onto the preserved legacy workbench. */
+.solver-flow.paths-surface { display:block; padding:12px 14px 13px; overflow:hidden; box-sizing:border-box; }
+.paths-surface .paths-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:9px; }
+.paths-surface .paths-heading h3 { margin:0; font-size:16px; line-height:20px; font-weight:600; color:#24343b; }
+.paths-column-headings,
+.paths-row { display:grid; grid-template-columns:minmax(112px,1.2fr) minmax(230px,2.5fr) 74px; column-gap:10px; align-items:center; }
+.paths-column-headings { color:#76858b; font-size:10px; line-height:13px; text-transform:uppercase; letter-spacing:.04em; padding:0 7px 5px; }
+.paths-column-headings > div { display:grid; grid-template-columns:repeat(3,1fr); text-align:center; }
+.paths-column-headings > span:last-child { text-align:right; }
+.paths-list { display:grid; gap:4px; }
+.paths-list { margin:0; }
+.paths-row { min-height:38px; padding:4px 7px; border:1px solid transparent; border-radius:4px; }
+.paths-row.is-selected { background:#eaf5f1; border-color:#b8d8cd; box-shadow:inset 2px 0 #2f8475; }
+.paths-row.is-blocked { background:#fafbfb; }
+.paths-name { min-width:0; display:grid; gap:1px; }
+.paths-name strong { color:#30444c; font-size:14px; line-height:17px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.paths-name small { color:#788990; font-size:12px; line-height:14px; }
+.paths-track { position:relative; display:grid; grid-template-columns:repeat(3,1fr); align-items:center; height:26px; }
+.paths-track::before { content:""; position:absolute; left:16.666%; right:16.666%; top:12px; height:1px; background:#bdc9ce; }
+.paths-track.is-selected::before { height:2px; top:12px; background:#398d7d; }
+.paths-track.is-stopped::before { right:var(--stop-right,50%); background:#aebbc0; }
+.paths-gate { z-index:1; justify-self:center; width:11px; height:11px; border:1.5px solid #a3b3b7; border-radius:50%; display:grid; place-items:center; background:#fff; color:#578379; font-size:8px; line-height:1; }
+.paths-gate.is-pass { border-color:#6fa99a; }
+.paths-gate.is-support { border-color:#9eafb4; color:#68828a; }
+.paths-gate.is-blocked { border-radius:2px; border-color:#b1847b; color:#a15b50; }
+.paths-gate.is-not-run { width:4px; height:4px; border:0; background:#c6d0d4; }
+.paths-gate.is-unavailable { border-radius:2px; color:#8a969b; }
+.paths-outcome { justify-self:end; min-width:62px; text-align:center; border:1px solid #cbd6da; border-radius:3px; padding:2px 4px; color:#5c7078; background:#f3f6f7; font-size:10px; line-height:14px; font-weight:600; }
+.paths-row.is-selected .paths-outcome { border-color:#91bfb1; color:#236f60; background:#eff8f3; }
+.paths-row.is-blocked .paths-outcome { color:#8b6965; background:#f8f2f1; border-color:#ddc5c1; }
+.paths-validation { display:flex; align-items:center; gap:6px; border-top:1px solid #e0e6e8; margin-top:8px; padding-top:7px; color:#75858b; font-size:10px; }
+.paths-validation svg { width:13px; height:13px; color:#66958a; }
+.paths-validation strong { margin-left:auto; color:#2a7768; font-size:10px; font-weight:600; }
+.legacy-solver-hooks { display:none !important; }
+@media (min-width:1200px) {
+  .paths-name strong { font-size:14px; }
+  .paths-name small { font-size:12px; }
+}

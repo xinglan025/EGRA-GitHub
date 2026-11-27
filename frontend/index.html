@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#e9edef" />
+    <meta name="description" content="Requirement Analysis Workspace — real offline synthetic evidence workflow." />
+    <title>Requirement Analysis Workspace</title>
+    <script>
+      if (location.protocol === 'file:') location.replace('http://127.0.0.1:8766/');
+    </script>
+    <link rel="stylesheet" href="styles.css?v=20260906-legacy-polish1" />
+    <link rel="stylesheet" href="requirement-3d.css?v=20260906-legacy-polish1" />
+    <link rel="stylesheet" href="paths.css?v=20260906-legacy-polish2" />
+    <link rel="stylesheet" href="consistency.css?v=evidence-source-2" />
+    <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js"}}</script>
+    <link rel="stylesheet" href="content-update.css?v=terminology-1" />
+    <script type="module" src="requirement-3d.mjs?v=legacy-content-1"></script>
+    <link rel="stylesheet" href="live-controls.css?v=restored-1" />
+    <script src="run-adapter.js?v=restored-1"></script>
+    <script src="solver-visuals.js?v=terminology-1"></script>
+    <script src="app.js?v=terminology-1" defer></script>
+    <script src="mechanism-paths.js?v=mechanism-1" defer></script>
+    <script src="live-workflow.js?v=restored-1" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#case-workbench">Skip to analysis</a>
+    <main class="app-shell state-ready" id="case-workbench">
+      <header class="product-header">
+        <div class="brand-lockup" translate="no">
+          <svg class="brand-mark" aria-hidden="true" viewBox="0 0 32 32">
+            <path d="M7 9h18M7 16h12M7 23h7" />
+          </svg>
+          <h1>Requirement Analysis Workspace</h1>
+        </div>
+        <div class="header-control">
+          <span class="workspace-state" id="case-state"><i></i><b>READY</b></span>
+          <button class="analysis-trigger" id="analysis-trigger" type="button">
+            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m7 5 8 5-8 5Z" /></svg>
+            <span class="button-label">Run Analysis</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="phase-rail" aria-label="Analysis progress">
+        <div class="phase-status">
+          <strong>ANALYSIS STATUS</strong>
+          <span id="analysis-status" class="visually-hidden" aria-live="polite">Ready · evidence loaded</span>
+        </div>
+        <div class="phase-track">
+          <i class="phase-line"><b id="phase-progress"></b></i>
+          <div class="phase-node is-current" data-phase-node="1"><span>01</span><strong>Localize</strong></div>
+          <div class="phase-node" data-phase-node="2"><span>02</span><strong>Ground</strong></div>
+          <div class="phase-node" data-phase-node="3"><span>03</span><strong>Formulate</strong></div>
+          <div class="phase-node" data-phase-node="4"><span>04</span><strong>Validate</strong></div>
+        </div>
+      </section>
+
+      <section class="trace-workbench" aria-label="Requirement analysis workbench">
+        <section class="work-zone evidence-zone" id="localized-evidence">
+          <header class="zone-title">
+            <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg>Event Evidence</h2>
+            <button class="session-switcher" id="session-switcher" type="button" aria-label="Selected analysis case" aria-expanded="false" aria-controls="session-details">
+              <span id="session-id">Case unavailable</span>
+            </button>
+          </header>
+          <section class="session-details" id="session-details" aria-label="Current session" hidden>
+            <strong>Current session</strong><span id="session-task">Recorded movement</span>
+            <div class="live-session-controls">
+              <label>Case <select id="case-select" aria-label="Select synthetic case"></select></label>
+              <label>History <select id="history-select" aria-label="Load saved analysis"><option value="">Saved runs</option></select></label>
+              <button id="reload-history" type="button">Refresh connection / history</button>
+              <small id="api-status" role="status">Connecting…</small>
+              <p id="workflow-error" role="alert" hidden></p>
+            </div>
+          </section>
+
+          <div class="evidence-media">
+            <figure class="task-preview">
+              <img id="movement-frame" width="360" height="640" fetchpriority="high" alt="Synthetic stair descent movement schematic" hidden />
+              <span class="synthetic-placeholder" id="movement-placeholder">Synthetic movement</span>
+              <figcaption><strong>Synthetic movement</strong></figcaption>
+            </figure>
+            <div class="signal-card">
+              <div class="signal-head">
+                <span class="evidence-badge" aria-label="Evidence E1">E1</span>
+                <span>sEMG</span>
+                <div class="signal-lock phase-reveal" data-phase="1"><strong>Event window unavailable</strong></div>
+              </div>
+              <canvas id="semg-chart" role="img" aria-label="Channel 2 sEMG with the selected event window"></canvas>
+            </div>
+          </div>
+
+          <div class="frame-strip" aria-label="Sequential movement frames">
+            <figure><img width="360" height="640" decoding="async" alt="Synthetic movement frame 1" hidden /><span class="synthetic-placeholder">Frame 1</span></figure>
+            <figure><img width="360" height="640" decoding="async" alt="Synthetic movement frame 2" hidden /><span class="synthetic-placeholder">Frame 2</span></figure>
+            <figure class="is-selected"><img width="360" height="640" decoding="async" alt="Synthetic movement frame 3" hidden /><span class="synthetic-placeholder">Frame 3</span></figure>
+            <figure><img width="360" height="640" decoding="async" alt="Synthetic movement frame 4" hidden /><span class="synthetic-placeholder">Frame 4</span></figure>
+          </div>
+
+          <section class="event-package phase-reveal" data-phase="2" aria-labelledby="event-package-title">
+          <h3 id="event-package-title">Structured Event Package</h3>
+          <div class="event-semantics" aria-label="Grounded event semantics">
+            <div class="event-semantic" data-event-semantic="location"><small>Location</small><span>Event location</span></div>
+            <div class="event-semantic" data-event-semantic="sensation"><small>Sensation</small><span>Sensation</span><b class="source-ref" aria-label="Source: text evidence T1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 6-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 2 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" /></svg><em>Source</em> T1</b></div>
+            <div class="event-semantic" data-event-semantic="activity"><small>Trigger phase</small><span>Activity</span></div>
+            <div class="event-semantic" data-event-semantic="severity"><small>Discomfort severity</small><span>Severity</span><b class="source-ref" aria-label="Source: sEMG evidence E1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 6-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 2 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" /></svg><em>Source</em> E1</b></div>
+          </div>
+          <div class="evidence-set">
+            <article class="evidence-item facial-item">
+              <span>F1</span><img id="face-frame" width="1254" height="1254" decoding="async" alt="Synthetic AU feature schematic" hidden /><small id="face-placeholder">Not loaded</small>
+            </article>
+            <article class="evidence-item text-item"><span>T1</span><blockquote title="Raw synthetic statement">Raw text unavailable</blockquote></article>
+          </div>
+
+          <div class="reliability-strip" aria-label="Evidence reliability">
+            <span class="reliability-indicator" data-reliability="0"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 9a4 4 0 0 1 8 0v3a4 4 0 0 1-8 0Zm-3 11c.8-3.1 3.4-5 7-5s6.2 1.9 7 5" /></svg><small>Facial evidence</small><span>Not loaded</span></span>
+            <span class="reliability-indicator" data-reliability="1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 15 6-6m-8 2-2 2a3 3 0 0 0 4 4l2-2m4-6 2-2a3 3 0 0 1 4 4l-2 2" /></svg><small>Cross-modal consistency</small><span>Not loaded</span></span>
+            <span class="reliability-indicator" data-reliability="2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4.2-2.8 7.5-7 10-4.2-2.5-7-5.8-7-10V6l7-3Z" /><path d="m9 12 2 2 4-4" /></svg><small>Risk flag</small><span>Not loaded</span></span>
+          </div>
+          </section>
+        </section>
+
+        <section class="work-zone decision-zone" id="egra-decision">
+          <header class="zone-title">
+            <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM8 12h8M12 8v8" /></svg>Requirement Analysis</h2>
+            <span class="solver-state" id="solver-state">READY</span>
+          </header>
+
+          <section class="context-deck phase-reveal" data-phase="3" aria-labelledby="context-title">
+            <div class="module-heading">
+              <h3 id="context-title">Context Inputs</h3>
+              <span class="visually-hidden">Requirement Context</span>
+            </div>
+            <div class="context-controls" role="tablist" aria-label="Requirement context modules">
+              <button class="context-control" type="button" data-context="profile" aria-expanded="false" aria-controls="context-profile">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8c.8-3.1 3.4-5 7-5s6.2 1.9 7 5" /></svg>
+                <span><strong>Participant Prior</strong><small>Not loaded</small></span><i aria-hidden="true">›</i>
+              </button>
+              <button class="context-control" type="button" data-context="memory" aria-expanded="false" aria-controls="context-memory">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 5h12v14H6zM9 9h6M9 13h6" /></svg>
+                <span><strong>Case Match</strong><small>Not loaded</small></span><i aria-hidden="true">›</i>
+              </button>
+              <button class="context-control" type="button" data-context="boundary" aria-expanded="true" aria-controls="context-boundary">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM8 12h8M12 8v8" /></svg>
+                <span><strong>Product Boundary</strong><small>Not loaded</small></span><i aria-hidden="true">›</i>
+              </button>
+            </div>
+            <div class="solver-visual-stack">
+              <div class="context-panels">
+                <section class="context-panel" id="context-profile" data-context-panel="profile" hidden></section>
+                <section class="context-panel" id="context-memory" data-context-panel="memory" hidden></section>
+                <section class="context-panel boundary-panel" id="context-boundary" data-context-panel="boundary">
+                  <div class="graph-heading">
+                    <h4>Product Boundary Relations</h4>
+                    <span id="graph-state" class="visually-hidden">Selected path</span>
+                  </div>
+                  <svg id="boundary-graph" class="boundary-graph" role="img" aria-labelledby="boundary-graph-title boundary-graph-desc" viewBox="0 0 540 220">
+                    <title id="boundary-graph-title">Product boundary relations</title>
+                    <desc id="boundary-graph-desc">Initial draft: localized pressure to medial strap to preload decrease, and localized pressure to medial cushion pad to contact area increase. Reconciliation: preload decrease to anti-slip liner to retention increase. Hinge ROM remains fixed.</desc>
+                    <g class="graph-edges" aria-hidden="true"></g>
+                    <g class="graph-nodes"></g>
+                  </svg>
+                  <p class="boundary-unavailable" id="boundary-unavailable" hidden>Boundary graph unavailable</p>
+                </section>
+              </div>
+              <section class="solver-flow paths-surface" aria-labelledby="solver-flow-title">
+                <div class="paths-heading">
+                  <h3 id="solver-flow-title">Candidate Requirement Checks</h3>
+                </div>
+                <div class="paths-column-headings" aria-hidden="true">
+                  <span>Candidate</span><span>Origin</span><span>Constraint fit</span><span>Outcome</span>
+                </div>
+                <div id="candidate-paths" class="paths-list" aria-label="Candidate constraint paths"></div>
+                <div class="legacy-solver-hooks" aria-hidden="true">
+                  <div class="graph-heading">
+                    <span id="reconcile-state">READY</span>
+                  </div>
+                  <svg id="solver-flow" role="img" aria-labelledby="solver-flow-title solver-flow-desc" viewBox="0 0 620 190">
+                    <desc id="solver-flow-desc">Three selected requirement paths pass through evidence, product boundary, and stable support gates.</desc>
+                    <g class="solver-lines" aria-hidden="true"></g>
+                    <g class="solver-labels"></g>
+                  </svg>
+                  <div class="candidate-focus" role="group" aria-label="Inspect candidate outcome">
+                    <button type="button" data-candidate="selected" aria-pressed="true">Selected</button>
+                    <button type="button" data-candidate="alternative" aria-pressed="false">Alternative</button>
+                    <button type="button" data-candidate="blocked" aria-pressed="false">Blocked</button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </section>
+        </section>
+
+        <aside class="work-zone output-zone" id="validated-requirement">
+          <header class="zone-title">
+            <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg><span>Personalized Design<br>Requirements</span></h2>
+            <span class="valid-chip" id="requirement-state"><i></i>READY</span>
+          </header>
+
+          <div class="output-card phase-reveal" data-phase="4">
+            <section class="orthosis-viewer" aria-label="Interactive knee orthosis">
+              <div class="model-toolbar">
+                <span>Synthetic knee brace</span>
+                <div class="model-actions">
+                  <button id="model-spin" type="button" aria-label="Rotate model automatically" aria-pressed="false" title="Auto-rotate" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 8a8 8 0 1 0 1 7M19 3v5h-5"/></svg></button>
+                  <button id="model-reset" type="button" aria-label="Reset model view" title="Reset view" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M9 9h6v6H9z"/></svg></button>
+                </div>
+              </div>
+              <div id="orthosis-canvas" class="orthosis-canvas" tabindex="0" role="group" aria-label="3D knee orthosis. Drag to rotate, scroll to zoom; arrow keys rotate, plus or minus zoom, zero resets.">
+                <p class="model-fallback" id="model-fallback" role="status">Loading model…</p>
+                <span class="model-pin" id="model-pin" aria-hidden="true" hidden>01</span>
+              </div>
+              <div class="model-inspection" aria-live="polite"><i id="model-part-dot"></i><span id="model-part-status">No valid requirement</span></div>
+              <div class="model-parts" role="group" aria-label="Inspect model component">
+                <button type="button" data-model-part="strap" aria-pressed="true" disabled>01 Strap</button>
+                <button type="button" data-model-part="cushion" aria-pressed="false" disabled>02 Cushion pad</button>
+                <button type="button" data-model-part="liner" aria-pressed="false" disabled>03 Anti-slip liner</button>
+              </div>
+            </section>
+            <section id="final-requirements" class="final-requirements" aria-label="Three final design requirements"></section>
+            <section class="requirement-summary" hidden aria-label="Validated adjustment">
+              <div class="requirement-path" id="requirement-path" aria-label="Validated requirement">
+                <h3><span class="requirement-number">01</span><span id="requirement-module">Module</span></h3>
+                <div class="adjustment-row"><span id="requirement-parameter">Parameter</span><strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg><span id="requirement-direction">Direction</span></strong></div>
+              </div>
+              <p class="requirement-goal"><strong id="requirement-goal">Requirement pending</strong></p>
+              <div class="requirement-facts">
+                <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 7-7 10-4-3-7-6-7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg><span id="requirement-preservation">Preservation</span></span>
+                <span class="mono"><span id="requirement-evidence">Evidence</span></span>
+              </div>
+            </section>
+            <div class="output-trace-bar">
+              <span id="requirement-trace">Trace</span>
+              <button class="trace-trigger" type="button" aria-expanded="false" aria-controls="trace-details">Trace Details <span aria-hidden="true">↗</span></button>
+            </div>
+            <section id="trace-details" class="trace-details" hidden>
+              <h3>Trace Details</h3>
+              <p id="trace-detail-0"></p>
+              <p id="trace-detail-1"></p>
+              <p>Source: independently generated schematic brace for this synthetic demo.</p>
+              <p>The strap and cushion illustrate how requirements map to parts.</p>
+              <a id="model-download" href="assets/models/knee-brace-synthetic.glb" download hidden>Download 3D model · GLB</a>
+              <div class="live-trace-controls">
+                <p id="run-summary">No saved run</p>
+                <label>Review notes <textarea id="confirmation-notes" rows="2"></textarea></label>
+                <div><button id="confirm-run" type="button" disabled>Confirm VALID run</button> <button id="reject-run" type="button" disabled>Reject run</button></div>
+                <p id="confirmation-status">No review decision</p>
+                <a id="export-json" download>Download JSON</a> · <a id="export-report" download>Download HTML report</a>
+                <details><summary>Measured workflow stages</summary><ol id="stage-list"></ol></details>
+                <details><summary>Requirement fields and rule trace</summary><pre id="requirement-record"></pre></details>
+                <details><summary>Raw text spans / sensing methods</summary><pre id="evidence-record"></pre></details>
+                <details><summary>Synthetic movement video</summary><video id="evidence-video" controls preload="none"></video></details>
+                <details><summary>Persisted run record</summary><pre id="run-record"></pre></details>
+              </div>
+            </section>
+          </div>
+
+          <div class="output-placeholder" aria-hidden="true"><span></span><span></span><span></span><i></i></div>
+        </aside>
+      </section>
+
+      <footer class="provenance">SYNTHETIC / 合成演示数据 · offline rule analysis · schematic 3D model</footer>
+    </main>
+  </body>
+</html>

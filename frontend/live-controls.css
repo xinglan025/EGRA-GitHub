@@ -1,0 +1,24 @@
+/* Only added disclosure controls and synthetic media. Original five CSS files stay exact. */
+.evidence-zone { position:relative; }
+.evidence-zone #session-details:not([hidden]) { position:absolute; z-index:8; top:58px; left:16px; right:16px; flex-wrap:wrap; background:#fff; box-shadow:0 5px 24px #203b4228; }
+.live-session-controls,.live-trace-controls { width:100%; font-size:13px; line-height:1.45; }
+.live-session-controls label,.live-trace-controls label { display:grid; gap:3px; margin:7px 0; }
+.live-session-controls select,.live-trace-controls textarea { width:100%; min-width:0; padding:6px; border:1px solid #cad7d9; border-radius:5px; background:#fff; color:#344c55; font:inherit; }
+.live-session-controls button,.live-trace-controls button { padding:6px 8px; border:1px solid #cad7d9; border-radius:5px; background:#f2f7f6; color:#276158; font:inherit; cursor:pointer; }
+.live-session-controls button:disabled,.live-trace-controls button:disabled { opacity:.5; cursor:default; }
+.live-session-controls small { display:block; margin-top:6px; }
+.live-session-controls [role=alert] { color:#a14337; }
+.live-trace-controls details { margin:9px 0; }
+.live-trace-controls summary { cursor:pointer; color:#26746c; }
+.live-trace-controls pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; background:#f3f6f6; padding:8px; }
+.live-trace-controls li { margin:6px 0; }
+.live-trace-controls video { width:100%; max-height:240px; }
+.live-trace-controls a:not([href]) { opacity:.45; pointer-events:none; }
+.synthetic-placeholder { position:absolute; inset:0; display:grid; place-items:center; padding:8px; color:#526b73; font-size:12px; text-align:center; }
+.synthetic-placeholder[hidden],.task-preview img[hidden],.frame-strip img[hidden],.facial-item img[hidden],.facial-item small[hidden] { display:none; }
+.task-preview #movement-frame,.frame-strip img { object-fit:contain; background:#edf1f2; }
+.facial-item #face-frame { object-fit:contain; }
+.facial-item #face-placeholder { display:grid; place-items:center; width:60px; height:60px; color:#667d85; font-size:11px; text-align:center; }
+.facial-item #face-placeholder[hidden] { display:none; }
+[data-requirement-state=unavailable] #requirement-state { background:#edf0f2; color:#697b84; }
+[data-requirement-state=unavailable] #requirement-state i { background:#8a9da5; }
