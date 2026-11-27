@@ -24,9 +24,11 @@ $env:PYTHONPATH = Join-Path (Get-Location) 'backend'
 .\.venv\Scripts\python.exe -m uvicorn egra_core.main:app --host 127.0.0.1 --port 8767
 ```
 
+## Case replay and checks
+
 | Case or check | Expected observation |
 |---|---|
-| Synthetic `A24` | Two initial changes. The validator reports `RECONCILE`, Z3 selects liner retention as compensation, then the same validator returns `VALID` with three evidence-linked requirements. |
+| Synthetic `A24` | The initial draft reduces strap preload and increases cushion contact area. The validator reports `RECONCILE`. Z3 selects liner retention to maintain stability, and revalidation returns `VALID` with three evidence-linked requirements. |
 | Confirm `A24`, then run `FACE_MISSING` | The run uses the matched route and records its historical source. Facial consistency is undetermined and the result is flagged for review. |
 | `LOCKED_LINER` | `UNRESOLVED` with the conflicting product limit and retention constraint. The record contains an expert handoff and confirmation is disabled. |
 | `test_grid_replay_from_actual_input_files` | 1.0 s windows on a 0.5 s grid with a ±1.0 s expanded anchor. Also checks inactive signal, a missing anchor and contradictory laterality. |
