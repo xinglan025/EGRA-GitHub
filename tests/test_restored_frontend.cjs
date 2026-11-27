@@ -2,16 +2,14 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const fs=require('node:fs');
+const {createHash}=require('node:crypto');
 const vm=require('node:vm');
-const {adaptRun,specs}=require('../frontend/run-adapter.js');
+const {adaptRun}=require('../frontend/run-adapter.js');
+const fixture=require('./fixtures/valid-run.cjs');
 const {deriveCheckRows,boundaryEdgePath}=require('../frontend/solver-visuals.js');
 const {deriveViewModel,partPresentation}=require('../frontend/app.js');
 const {createTransport}=require('../frontend/live-workflow.js');
 const clone=value=>JSON.parse(JSON.stringify(value));
-function fixture(){
-  const ids=['H_DOMAIN','E_CONTACT','E_MIGRATION','E_ADJUSTABLE','D1_CONTACT_RELIEF','D2_CONTACT_AREA','D3_STABILIZATION','D4_RETENTION_COMPENSATION','H_FIXED_LINER','D5_NO_UNNEEDED_CHANGE'];
-  return {status:'VALID',case_id:'A24',case:{case_id:'A24',source_kind:'synthetic',raw_text:'下楼梯时左膝压迫，绑带勒得太紧',side:'left',task:'stair descent',configuration:'C2',participant:{id:'SYN-A24',prior_migration:true},product:{liner_adjustable:true}},analysis:{boundary:{start:9.006,end:16.51},physiology:{severity:'moderate'},facial:{available:true,pspi:6.2},reliability:{consistency:'supported',risk:false},evidence:[{id:'TXT_FACTOR'},{id:'EMG_SEVERITY'}],semantics:{location:'medial knee contact',sensation:'pressure',activity:'stair descent'},chart:{times:[0,12,24],raw:[0,.2,0],rms:[.01,.12,.01]}},requirements:specs.map(spec=>({id:spec.backendId,module:spec.id,parameter:spec.key,direction:spec.direction.toLowerCase(),origin:spec.id==='liner'?'reconciled':'direct',status:'validated',rule_id:spec.rule,evidence_ids:['TXT_FACTOR','EMG_SEVERITY']})),constraints:ids.map(id=>({id,satisfied:true})),solver:{status:'sat',model:{strap_preload:-1,cushion_contact_area:1,liner_retention:1},message:'sat'},retrieval:{matches:[{case_id:'DECLARED',origin:'declared_demo_reference',score:1}]}};
-}
 // Execute the real workflow module with its actual injected fetch transport.
 // setRun's renderer contract mirrors app.js: hydrate a run/empty model and write
 // the result header. Its setPending implementation is extracted verbatim from
@@ -29,16 +27,19 @@ async function lifecycleHarness(bookmark='') {
       append(child){if(this.children.length===0)this.value=child.value || '';this.children.push(child);},pause(){},load(){},click(){}};
     elements.set(id,value);return value;
   }
-  let mode='success';const saved={...fixture(),run_id:'old-valid',created_at:'2026-10-07',stages:[]};
-  const location={href:`http://localhost/${bookmark?'?run='+bookmark:''}`,search:bookmark?'?run='+bookmark:''};
+  let mode='success', adaptations=0;
+  const saved={...fixture(),run_id:'old-valid',created_at:'2026-10-07'};
+  const location={origin:'http://localhost',href:`http://localhost/${bookmark?'?run='+bookmark:''}`,search:bookmark?'?run='+bookmark:''};
   const context={URL,URLSearchParams,console,Promise,Option:function(text,value){this.text=text;this.value=value;},location,
     history:{replaceState(_a,_b,url){location.href=String(url);location.search=new URL(location.href).search;}},
-    document:{getElementById:element,querySelectorAll(){return [];},querySelector(){return null;}},
-    RunAdapter:{adaptRun},
+    document:{getElementById:element,querySelectorAll(){return [];},querySelector(){return null;},
+      createElement(name){return {tagName:name,textContent:''};}},
+    RunAdapter:{adaptRun(...args){adaptations++;return adaptRun(...args);}},
     fetch:async(url,options={})=>{
       if(mode==='offline')throw new Error('API stopped');
-      const failed=(mode==='history404' && url==='/api/runs/missing') || (mode==='run500' && url==='/api/runs' && options.method==='POST');
-      return {ok:!failed,status:mode==='history404'?404:500,json:async()=>failed?{detail:'Lifecycle request failed'}:url==='/api/cases'?{cases:[saved.case]}:url==='/api/runs'?{runs:[saved]}:saved};
+      const failed=(mode==='history404' && url.startsWith('/api/runs/')) || (mode==='run500' && url==='/api/runs' && options.method==='POST') || (mode==='history500' && url==='/api/runs');
+      const latest = {...saved,confirmation:{decision:'reject',notes:'Reviewed in another tab'}};
+      return {ok:!failed,status:mode==='history404'?404:500,json:async()=>failed?{detail:'Lifecycle request failed'}:url==='/api/cases'?{cases:[saved.case]}:url==='/api/runs'?{runs:[saved]}:latest};
     }};
   context.window=context;vm.createContext(context);
   vm.runInContext("const page=document.getElementById('case-workbench'), trigger=document.getElementById('analysis-trigger'), triggerLabel=document.getElementById('trigger-label'), caseState=document.getElementById('case-state').querySelector('b'), analysisStatus=document.getElementById('analysis-status'); let running=false; function updatePhaseRail() {}",context);
@@ -47,18 +48,56 @@ async function lifecycleHarness(bookmark='') {
   const end=source.indexOf('\n  }',start)+4;
   assert(start>=0 && end>start);
   vm.runInContext(source.slice(start,end),context);
-  context.CaseAnalysis={setPending:vm.runInContext('setPending',context),setRun(run){element('case-state-child').textContent=run?(adaptRun(run).valid?'VALID':run.status):'READY';element('analysis-trigger').disabled=false;}};
+  context.CaseAnalysis={setPending:vm.runInContext('setPending',context),setRun(run,selectedCase){
+    const adapted=context.RunAdapter.adaptRun(run,selectedCase);
+    element('case-state-child').textContent=adapted.model.actualStatus;
+    element('analysis-trigger').disabled=false;
+    return adapted;
+  }};
   vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../frontend/live-workflow.js'),'utf8'),context);
   for(let count=0;count<10;count++)await new Promise(resolve=>setImmediate(resolve));
-  return {context,element,saved,setMode(value){mode=value;},header(){return element('case-state-child').textContent;}};
+  return {context,element,saved,setMode(value){mode=value;},header(){return element('case-state-child').textContent;},adaptations(){return adaptations;}};
 }
 async function checkLifecycle(){
+  const archived=await lifecycleHarness();
+  const before=archived.adaptations();
+  archived.context.LiveWorkflow.record({...archived.saved,confirmation:'confirm'});
+  assert.equal(archived.adaptations()-before,1,'each snapshot is adapted once for the entire view');
+  assert.match(archived.element('confirmation-status').textContent,/^Confirmed/);
+  archived.context.LiveWorkflow.record({...archived.saved,stages:{},confirmation:'reject'});
+  assert.match(archived.element('confirmation-status').textContent,/^Rejected/);
+  assert.equal(archived.header(),'UNVERIFIED');
+  assert.equal(archived.element('confirm-run').disabled,true);
+  assert.equal(archived.element('stage-list').children.length,0);
+  for (const [savedDecision, label] of [['confirmed','Confirmed'],['rejected','Rejected']]) {
+    archived.saved.confirmation=savedDecision;
+    archived.context.LiveWorkflow.record(archived.saved);
+    assert.match(archived.element('confirmation-status').textContent,new RegExp('^'+label));
+    await archived.context.LiveWorkflow.initialize();
+    assert.ok(archived.element('history-select').children[1].text.endsWith(label));
+  }
+  archived.context.LiveWorkflow.record(archived.saved);
+  archived.element('confirmation-notes').value='Unsaved reviewer note';
+  await archived.context.LiveWorkflow.initialize();
+  assert.equal(archived.element('confirmation-notes').value,'Unsaved reviewer note');
+  assert.match(archived.element('confirmation-status').textContent,/Reviewed in another tab/);
+  archived.element('history-select').value='';
+  await archived.element('history-select').handlers.change();
+  assert.equal(archived.context.LiveWorkflow.state.run,null);
+  assert.equal(archived.element('confirmation-notes').value,'');
+  archived.context.LiveWorkflow.record(archived.saved);
+  archived.setMode('history404');
+  await archived.element('confirm-run').handlers.click();
+  assert.equal(archived.context.LiveWorkflow.state.run,null,'absent review target is cleared');
+  assert.equal(archived.element('confirm-run').disabled,true);
   const offline=await lifecycleHarness();offline.context.LiveWorkflow.record(offline.saved);offline.setMode('offline');await offline.context.LiveWorkflow.initialize();
   const missing=await lifecycleHarness();missing.context.LiveWorkflow.record(missing.saved);missing.element('history-select').value='missing';missing.setMode('history404');await missing.element('history-select').handlers.change();
   const failed=await lifecycleHarness();failed.context.LiveWorkflow.record(failed.saved);failed.setMode('run500');await failed.element('analysis-trigger').handlers.click();
   const observed=[offline.header(),missing.header(),failed.header(),new URL(missing.context.location.href).searchParams.get('run'),new URL(failed.context.location.href).searchParams.get('run')];
   assert.deepEqual(observed,['OFFLINE','ERROR','ERROR',null,null],`terminal connection/error/URL states: ${JSON.stringify(observed)}`);
   assert.equal(offline.context.LiveWorkflow.state.run.run_id,'old-valid','offline refresh keeps the saved snapshot');
+  assert.equal(offline.element('confirm-run').disabled,true);
+  assert.match(offline.element('confirmation-status').textContent,/cached/i);
   for(const harness of [offline,missing,failed]){
     assert.equal(harness.context.LiveWorkflow.state.busy,false);assert.equal(harness.element('analysis-trigger').disabled,false);assert.equal(harness.element('case-select').disabled,false);assert.equal(harness.element('history-select').disabled,false);
     assert.match(harness.element('workflow-error').textContent,/API stopped|Lifecycle request failed/);
@@ -71,6 +110,29 @@ async function checkLifecycle(){
   assert.equal(unmatched.element('face-frame').hidden,true);
   assert.equal(unmatched.element('face-placeholder').textContent,'Representative frame unavailable');
   const bookmarked=await lifecycleHarness('old-valid');assert.equal(bookmarked.context.LiveWorkflow.state.run?.run_id,'old-valid');assert.equal(bookmarked.header(),'VALID');
+  const refreshed=await lifecycleHarness();refreshed.context.LiveWorkflow.record(refreshed.saved);
+  refreshed.setMode('history500');await refreshed.context.LiveWorkflow.initialize();
+  assert.equal(refreshed.context.LiveWorkflow.state.run.confirmation?.decision,'reject','partial refresh reloads the active record');
+  assert.match(refreshed.element('confirmation-status').textContent,/Rejected/);
+  assert.equal(refreshed.header(),'ERROR','the history request still failed');
+  await refreshed.context.LiveWorkflow.initialize();assert.equal(refreshed.header(),'ERROR');
+  refreshed.setMode('success');await refreshed.context.LiveWorkflow.initialize();assert.equal(refreshed.header(),'VALID');
+  refreshed.setMode('history404');await refreshed.context.LiveWorkflow.initialize();
+  assert.equal(refreshed.context.LiveWorkflow.state.run,null,'removed active record is cleared during refresh');
+  assert.equal(new URL(refreshed.context.location.href).searchParams.get('run'),null);
+
+  const media=await lifecycleHarness();const run=media.saved;
+  Object.assign(run.case,{movement_frame_path:'A24/movement-03.png',video_path:'A24/video.mp4',frame_path:'A24/frame.png'});
+  run.analysis.facial.frame_url='/datasets/A24/frame.png';
+  media.context.LiveWorkflow.record(run);
+  assert.equal(media.element('face-frame').hidden,true,'old runs without digests stay neutral');
+  assert.equal(media.element('movement-frame').hidden,true);
+  assert.equal(media.element('evidence-video').src,undefined);
+  run.case.media_sha256=Object.fromEntries([run.case.frame_path,run.case.movement_frame_path,run.case.video_path].map(p=>[p,'a'.repeat(64)]));
+  media.context.LiveWorkflow.record(run);
+  assert.match(media.element('face-frame').src,/\/api\/runs\/old-valid\/media\/face$/);
+  assert.match(media.element('movement-frame').src,/\/api\/runs\/old-valid\/media\/movement$/);
+  assert.match(media.element('evidence-video').src,/\/api\/runs\/old-valid\/media\/video$/);
 }
 async function main(){
   await checkLifecycle();
@@ -119,12 +181,26 @@ async function main(){
   await assert.rejects(request('/api/cases'),/Cannot connect/);
   const conflict=createTransport(async()=>({ok:false,status:409,json:async()=>({detail:'Invalid run cannot be confirmed'})}),value=>connection.push(value));
   await assert.rejects(conflict('/api/runs/x/confirm'),/Invalid run/);
+  const badBody=createTransport(async()=>({ok:false,status:503,json:async()=>{throw new Error('not JSON');}}),()=>{});
+  await assert.rejects(badBody('/api/cases'),error=>error.status===503 && /HTTP 503/.test(error.message));
   const recover=createTransport(async()=>({ok:true,json:async()=>({cases:[]})}),value=>connection.push(value));
   assert.deepEqual(await recover('/api/cases'),{cases:[]});assert.deepEqual(connection,[false,true,true]);
+  const preservedStyles={
+    'styles.css':'6996cef0f019550494ca503decd7de166cc1abb9b4585024210148cd60d796c4',
+    'requirement-3d.css':'0ad76be2c11d6467bf9e53aa05a3368dcaa580460d185737b4ce5b2d3f3c4ae8',
+    'paths.css':'0b892435b0b9968cfa941c57d2940083a3fc54b931330c457a5d072fb89045d1',
+    'consistency.css':'a53f808d0932c9a15b1e58f8b4d61d968d65510c5157807a22ffc57c688fffb3',
+    'content-update.css':'382c951c31becdd257c39d1f02a69cefd96b57f7f46ad4db907a5598c6065ba0'
+  };
+  for(const [name,digest] of Object.entries(preservedStyles)){
+    const bytes=fs.readFileSync(path.resolve(__dirname,'../frontend',name));
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),digest,`${name} matches the preserved original`);
+  }
   const html=fs.readFileSync(path.resolve(__dirname,'../frontend/index.html'),'utf8');
   assert.doesNotMatch(html,/src="assets\/frames\//);assert.doesNotMatch(html,/src="assets\/data\//);
   if(process.argv.includes('--api')){
-    const base=new URL(process.env.EGRA_API_URL || 'http://127.0.0.1:8766').origin;
+    assert.ok(process.env.EGRA_API_URL, 'Set EGRA_API_URL to an isolated test server when using --api');
+    const base=new URL(process.env.EGRA_API_URL).origin;
     for(const [id,valid] of [['A24',true],['FACE_MISSING',true],['LOCKED_LINER',false]]) {
       const response=await fetch(`${base}/api/runs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({case_id:id})});
       assert.equal(response.ok,true);const run=await response.json(),mapped=adaptRun(run);assert.equal(mapped.valid,valid,id);
@@ -135,6 +211,6 @@ async function main(){
       const reload=await (await fetch(`${base}/api/runs/${run.run_id}`)).json();assert.equal(adaptRun(reload).valid,valid);
     }
   }
-  console.log('Restored frontend adapter, failed gates, geometry, asset references, and transport checks passed'+(process.argv.includes('--api')?' with three persisted live API scenarios.':'.'));
+  console.log('Restored frontend adapter, failed gates, geometry, source CSS/media, and transport checks passed'+(process.argv.includes('--api')?' with three persisted live API scenarios.':'.'));
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

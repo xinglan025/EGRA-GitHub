@@ -33,5 +33,4 @@
   });
   }
   global.MechanismPaths = {render};
-  render(global.EGRA_CASE_MODEL);
 })(typeof window !== 'undefined' ? window : globalThis);

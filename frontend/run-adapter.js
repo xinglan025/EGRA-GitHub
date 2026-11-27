@@ -31,62 +31,164 @@
   const gates = [{id:'evidence',label:'Evidence Link'},{id:'boundary',label:'Product Boundary'},{id:'stability',label:'Stable Support'}];
   const capitalize = value => value ? String(value)[0].toUpperCase()+String(value).slice(1) : 'Not loaded';
   const windowLabel = boundary => Number.isFinite(boundary?.start) && Number.isFinite(boundary?.end) ? `${boundary.start.toFixed(1)}–${boundary.end.toFixed(1)} s` : 'Event window unavailable';
+
+  function derivePhaseRail(records = []) {
+    const names = ['localize', 'ground', 'formulate', 'validate'];
+    const stages = names.map(name => records.findLast(stage => stage?.name === name));
+    const firstIncomplete = stages.findIndex(stage => stage?.status !== 'completed');
+    const completed = firstIncomplete === -1 ? stages.length : firstIncomplete;
+    return { stages, progress: Math.max(0, completed - 1) * 100 / (names.length - 1) };
+  }
+
+  function moduleStates(entry, boundary) {
+    const states = {};
+    for (const name of ['strap', 'cushion', 'liner', 'hinge']) {
+      if (boundary) {
+        const part = boundary.modules?.[name];
+        if (part?.installed === false) states[name] = 'absent';
+        else if (part?.installed !== true || typeof part.adjustable !== 'boolean') states[name] = 'unknown';
+        else states[name] = part.adjustable ? 'adjustable' : 'fixed';
+        continue;
+      }
+      // Older snapshots predate the resolved boundary. Use their recorded product declaration.
+      const product = entry.product;
+      if (!product) states[name] = 'unknown';
+      else if (Array.isArray(product.installed_modules) && !product.installed_modules.includes(name)) states[name] = 'absent';
+      else if (name === 'hinge') states[name] = 'fixed';
+      else if (name !== 'liner') states[name] = 'adjustable';
+      else if (typeof product.liner_adjustable === 'boolean') states[name] = product.liner_adjustable ? 'adjustable' : 'fixed';
+      else states[name] = 'unknown';
+    }
+    return states;
+  }
+
+  function boundaryGraph(states, sensation, hasRun) {
+    const productGraph = structuredClone(graph);
+    const compression = productGraph.nodes.find(node => node.id === 'compression');
+    if (!hasRun || sensation !== 'pressure') {
+      compression.labelLines = hasRun ? ['Pressure', 'unavailable'] : ['Contact', 'pressure'];
+      compression.label = compression.labelLines.join(' ');
+    }
+    const affectedNodes = {strap: ['strap','preload'], cushion: ['cushion','area'], liner: ['liner','retention'], hinge: ['hinge']};
+    const blocked = new Set();
+    for (const [name, state] of Object.entries(states)) {
+      if (state === 'adjustable' || (name === 'hinge' && state === 'fixed')) continue;
+      for (const id of affectedNodes[name]) {
+        const node = productGraph.nodes.find(item => item.id === id);
+        node.kind = 'blocked';
+        node.pathType = 'context';
+        blocked.add(id);
+        if (id === name) {
+          if (name === 'hinge') node.label = 'Hinge';
+          node.labelLines = [node.label, capitalize(state)];
+          node.label = node.labelLines.join(' · ');
+        }
+      }
+    }
+    for (const edge of productGraph.edges) {
+      if (blocked.has(edge.source) || blocked.has(edge.target)) {
+        edge.kind = 'blocked';
+        edge.pathType = 'context';
+      }
+    }
+    return productGraph;
+  }
+
   function adaptRun(run, selectedCase) {
-    const entry = run?.case || selectedCase || {}, analysis = run?.analysis || {}, facial = analysis.facial || {}, reliability = analysis.reliability || {};
-    const constraints = new Map((run?.constraints || []).map(item=>[item.id,item]));
-    const evidence = new Set((analysis.evidence || []).map(item=>item.id));
-    const check = ids => ids.length && ids.every(id=>constraints.get(id)?.satisfied === true) ? 'pass' : ids.some(id=>constraints.get(id)?.satisfied === false) ? 'blocked' : 'unavailable';
-    const candidates = specs.flatMap(spec=>{
-      const requirement = (run?.requirements || []).find(item=>item.id===spec.backendId);
+    const entry = (run ? run.case : selectedCase) || {}, analysis = run?.analysis || {}, facial = analysis.facial || {}, reliability = analysis.reliability || {};
+    const eventSide = analysis.semantics?.reported_side || entry.side;
+    const records = Array.isArray(run?.stages) ? run.stages : [];
+    const phaseRail = derivePhaseRail(records);
+    const parts = moduleStates(entry, run?.context?.product_boundary);
+    const trace = Array.isArray(run?.constraints) ? run.constraints : [];
+    const requirements = Array.isArray(run?.requirements) ? run.requirements : [];
+    const evidenceItems = Array.isArray(analysis.evidence) ? analysis.evidence : [];
+    const hasVerdict = run != null && Object.hasOwn(run, 'confirmable');
+    const certified = hasVerdict && run.confirmable === true && run.status === 'VALID';
+    const constraints = new Map(trace.map(item => [item?.id, item]));
+    const evidence = new Set(evidenceItems.map(item => item?.id).filter(Boolean));
+    function check(ids) {
+      if (certified) return 'pass';
+      if (ids.every(id => constraints.get(id)?.satisfied === true)) return 'pass';
+      return ids.some(id => constraints.get(id)?.satisfied === false) ? 'blocked' : 'unavailable';
+    }
+    const candidates = specs.flatMap(spec => {
+      const requirement = requirements.find(item => item?.id === spec.backendId);
       if (!requirement) return [];
-      const linked = requirement.rule_id===spec.rule && requirement.module===spec.id && requirement.parameter===spec.key && requirement.direction===spec.direction.toLowerCase() && requirement.origin===(spec.id==='liner'?'reconciled':'direct') && requirement.evidence_ids?.length && requirement.evidence_ids.every(id=>evidence.has(id));
+      const ids = requirement.evidence_ids;
+      const displayMatches = requirement.module === spec.id && requirement.parameter === spec.key
+        && requirement.direction === spec.direction.toLowerCase() && requirement.origin === (spec.id === 'liner' ? 'reconciled' : 'direct')
+        && Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && id.length > 0);
+      const linked = displayMatches && (certified || (requirement.rule_id === spec.rule && ids.every(id => evidence.has(id))));
+      const boundaryIds = spec.id === 'liner' ? ['H_DOMAIN','E_ADJUSTABLE','H_FIXED_LINER'] : ['H_DOMAIN',spec.rule];
       const states = {
         evidence: linked ? check(['E_CONTACT',spec.rule]) : 'unavailable',
-        boundary: check(spec.id==='liner' ? ['H_DOMAIN','E_ADJUSTABLE','H_FIXED_LINER'] : ['H_DOMAIN',spec.rule]),
+        boundary: parts[spec.id] === 'adjustable' ? check(boundaryIds) : parts[spec.id] === 'unknown' ? 'unavailable' : 'blocked',
         stability: check(['E_MIGRATION','D3_STABILIZATION','D4_RETENTION_COMPENSATION'])
       };
-      const selected = run.status==='VALID' && run.solver?.status==='sat' && run.solver?.model?.[spec.key]===spec.delta && requirement.status==='validated' && Object.values(states).every(value=>value==='pass');
-      return [{id:spec.id,label:`${spec.module} · ${spec.parameter} ${spec.delta<0?'↓':'↑'}`,grounding:spec.grounding,outcome:selected?'selected':Object.values(states).includes('blocked')?'blocked':'unavailable',gates:states}];
+      const selected = run.status === 'VALID' && run.solver?.status === 'sat' && run.solver?.model?.[spec.key] === spec.delta
+        && requirement.status === 'validated' && Object.values(states).every(value => value === 'pass');
+      const outcome = selected ? 'selected' : Object.values(states).includes('blocked') ? 'blocked' : 'unavailable';
+      return [{id:spec.id,label:`${spec.module} · ${spec.parameter} ${spec.delta<0?'↓':'↑'}`,grounding:spec.grounding,outcome,gates:states}];
     });
-    const needsLiner = entry.participant?.prior_migration !== false;
-    const expected = needsLiner ? specs : specs.slice(0, 2);
-    const hasExpectedRequirements = candidates.length === expected.length && run?.requirements?.length === expected.length
-      && expected.every(spec => candidates.some(item => item.id === spec.id && item.outcome === 'selected'));
-    const valid = run?.status === 'VALID' && run.solver?.status === 'sat' && hasExpectedRequirements
-      && (needsLiner || run.solver.model?.liner_retention === 0)
-      && (run.constraints || []).length > 0 && run.constraints.every(item => item.satisfied === true);
+    const allDrawable = candidates.length > 0 && candidates.length === requirements.length
+      && candidates.every(row => row.outcome === 'selected');
+    let valid = certified && allDrawable;
+    if (!hasVerdict && allDrawable) {
+      // Offline snapshots have no server verdict. Only the recorded, supported rule set can certify them.
+      const migration = entry.participant?.prior_migration;
+      const expected = migration ? specs : specs.slice(0, 2);
+      valid = typeof migration === 'boolean' && expected.length === candidates.length
+        && expected.every(spec => candidates.some(row => row.id === spec.id))
+        && (migration || run.solver.model.liner_retention === 0)
+        && phaseRail.stages[3]?.status === 'completed' && constraints.size === trace.length
+        && check(['H_FIXED_LINER','D5_NO_UNNEEDED_CHANGE']) === 'pass'
+        && trace.every(item => item?.satisfied === true);
+    }
     // Overall run validity is mandatory; a partially passing row cannot select a mesh.
     if (!valid) candidates.forEach(item=>{if(item.outcome==='selected') item.outcome='unavailable';});
-    const productGraph = JSON.parse(JSON.stringify(graph));
-    if (entry.product?.liner_adjustable === false) {
-      productGraph.nodes.filter(item=>item.id==='liner'||item.id==='retention').forEach(item=>item.kind='blocked');
-      productGraph.edges.filter(item=>item.target==='liner'||item.source==='liner').forEach(item=>item.kind='blocked');
-    }
-    if (!run) productGraph.nodes.find(item=>item.id==='compression').labelLines=['Contact','pressure'];
-    if (run && analysis.semantics?.sensation!=='pressure') productGraph.nodes.find(item=>item.id==='compression').labelLines=['Pressure','unavailable'];
-    const matches = run?.retrieval?.matches || [], details = matches.map(item=>`${item.case_id || item.id} · ${item.origin==='confirmed_memory'?'Confirmed memory':'Declared demo reference'} · overlap ${Number(item.score ?? item.fit ?? 0).toFixed(3)}`);
+    const actualStatus = !run ? 'READY' : valid ? 'VALID'
+      : ['UNRESOLVED','RECOVER','NO_DISCOMFORT'].includes(run.status) ? run.status : 'UNVERIFIED';
+    const productGraph = boundaryGraph(parts, analysis.semantics?.sensation, Boolean(run));
+    const triggerPhase = analysis.semantics?.trigger_phase ?? run?.event_package?.fields?.trigger_phase?.value;
+    const matches = Array.isArray(run?.retrieval?.matches) ? run.retrieval.matches.filter(Boolean) : [];
+    const retrievalStage = records.findLast(stage => stage?.name === 'retrieve');
+    let matchStatus = 'Not loaded';
+    if (retrievalStage?.status === 'skipped') matchStatus = 'Skipped';
+    else if (matches.length) matchStatus = `${matches.length} matched`;
+    else if (Array.isArray(run?.retrieval?.matches)) matchStatus = 'Unmatched';
+    let riskLabel = 'Not loaded';
+    if (reliability.risk === true) riskLabel = 'Review required';
+    else if (run?.review_required === true) riskLabel = 'Run review required';
+    else if (reliability.risk === false) riskLabel = 'Not flagged';
+    const details = matches.map(item=>`${item.case_id || item.id} · ${item.origin==='confirmed_memory'?'Confirmed memory':'Declared demo reference'} · overlap ${Number(item.score ?? item.fit ?? 0).toFixed(3)}`);
+    const selectedRequirements = valid ? candidates.map(row => {
+      const spec = specs.find(item => item.id === row.id);
+      const record = requirements.find(item => item.id === spec.backendId);
+      return {...spec, record, evidenceIds: record.evidence_ids};
+    }) : [];
     const model = {
-      actualStatus:run?.status || 'READY',valid,
-      session:{id:entry.case_id || 'Unavailable',task:`${entry.task || 'Recorded movement'} · ${entry.side || 'unknown'} knee · ${entry.configuration || 'unknown'}`},
-      event:{window:windowLabel(analysis.boundary),summary:entry.raw_text || 'Raw text unavailable',location:analysis.semantics?.location ? `${entry.side ? capitalize(entry.side)+' ' : ''}${analysis.semantics.location}` : 'Not loaded',activity:capitalize(analysis.semantics?.activity),sensation:capitalize(analysis.semantics?.sensation),severity:capitalize(analysis.physiology?.severity),reliability:[
-        {id:'facial',label:run ? facial.available ? `Available · PSPI ${Number(facial.pspi).toFixed(1)}` : 'Missing' : 'Not loaded'},
+      actualStatus,valid,phaseRail,
+      session:{id:entry.case_id || run?.case_id || 'Unavailable',task:`${entry.task || 'Recorded movement'} · ${entry.side || 'unknown'} knee · ${entry.configuration || 'unknown'}`},
+      event:{window:windowLabel(analysis.boundary),summary:entry.raw_text || 'Raw text unavailable',location:analysis.semantics?.location ? `${eventSide ? capitalize(eventSide)+' ' : ''}${analysis.semantics.location}` : 'Not loaded',trigger_phase:triggerPhase ? capitalize(triggerPhase) : run ? 'Not reported' : 'Not loaded',sensation:capitalize(analysis.semantics?.sensation),severity:capitalize(analysis.physiology?.severity),reliability:[
+        {id:'facial',label:facial.available === true ? `Available · PSPI ${Number.isFinite(facial.pspi) ? facial.pspi.toFixed(1) : 'unavailable'}` : facial.available === false ? 'Missing' : 'Not loaded'},
         {id:'modal',label:capitalize(reliability.consistency)},
-        {id:'risk',label:run ? reliability.risk ? 'Review required' : 'Not flagged' : 'Not loaded'}
+        {id:'risk',label:riskLabel}
       ]},
       contextModules:[
         {id:'profile',label:'Participant Prior',status:entry.participant?.id || 'Not loaded',details:[`${entry.participant?.id || 'Participant unavailable'} · synthetic participant`,entry.participant?.prior_migration ? 'Declared prior: brace migration' : 'No declared migration prior',`Current task: ${entry.task || 'unknown'} · ${entry.side || 'unknown'} knee · ${entry.configuration || 'unknown'}`]},
-        {id:'memory',label:'Case Match',status:run ? matches.length ? `${matches.length} matched` : 'Unmatched' : 'Not loaded',details:details.length ? details : ['No returned case match']},
-        {id:'boundary',label:'Product Boundary',status:run ? entry.product?.liner_adjustable===false ? 'Liner fixed' : 'Liner adjustable' : 'Not loaded',details:[]}
+        {id:'memory',label:'Case Match',status:matchStatus,details:details.length ? details : ['No returned case match']},
+        {id:'boundary',label:'Product Boundary',status:run ? `Liner ${parts.liner}` : 'Not loaded',details:[]}
       ],
       productGraph,constraintGates:gates,candidates,
-      requirements:valid ? expected.map(spec=>({...spec,evidenceIds:run.requirements.find(item=>item.id===spec.backendId).evidence_ids})) : [],
-      validatedRequirement:valid ? {module:'Medial Strap',parameter:'Preload',direction:'Decrease',goal:specs[0].goal,preservation:'Brace retention',evidenceIds:run.requirements.find(item=>item.id===specs[0].backendId).evidence_ids,trace:'Complete',details:[run.solver.message,'Hinge ROM fixed is a declared background display rule; Z3 validates only the returned finite design deltas.']} : {trace:run ? run.status : 'Pending',details:[run?.solver?.message || 'Run the real offline analysis.','No valid requirement; CAD remains neutral.']}
+      requirements:selectedRequirements,
+      validatedRequirement:valid ? {module:'Medial Strap',parameter:'Preload',direction:'Decrease',goal:specs[0].goal,preservation:'Brace retention',evidenceIds:selectedRequirements[0].evidenceIds,trace:'Complete',details:[run.solver.message,'Z3 validates the finite design deltas in this run.']} : {trace:run ? actualStatus : 'Pending',details:[actualStatus === 'UNVERIFIED' ? 'The saved result lacks a consistent validation record.' : run?.solver?.message || 'Run the real offline analysis.','No validated adjustment is available.']}
     };
     const chart = analysis.chart;
     const data = chart ? {series:{time:chart.times,signal:chart.raw,rms:chart.rms},peakWindow:analysis.boundary} : null;
     return {model,data,valid};
   }
-  const api = {adaptRun,specs,windowLabel};
+  const api = {adaptRun,specs,windowLabel,derivePhaseRail};
   global.RunAdapter=api;
   if (typeof module!=='undefined' && module.exports) module.exports=api;
 })(typeof window!=='undefined'?window:globalThis);

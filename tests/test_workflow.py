@@ -36,7 +36,7 @@ def observation(face=True):
         start = RAW_TEXT.index(literal)
         spans.append({"field": field, "text": literal, "start": start,
                       "end": start + len(literal), "evidence_id": f"TXT_{field.upper()}"})
-    return {
+    analysis = {
         "boundary": {"start": 9.0, "end": 17.0, "method": "RMS contrast"},
         "physiology": {"severity": "moderate", "level": 2, "confidence": .8,
                        "method": "synthetic demo classifier", "class_probabilities": {"moderate": .8}},
@@ -53,10 +53,15 @@ def observation(face=True):
             {"id": span["evidence_id"], "modality": "text", "description": span["field"],
              "value": {"span": span}} for span in spans
         ] + [
-            {"id": "EMG_WINDOW", "modality": "physiology", "description": "event interval", "value": [9, 17]},
-            {"id": "EMG_SEVERITY", "modality": "physiology", "description": "moderate", "value": 2},
         ],
     }
+    analysis["evidence"].extend([
+        {"id": "EMG_WINDOW", "modality": "physiology", "value": deepcopy(analysis["boundary"])},
+        {"id": "EMG_SEVERITY", "modality": "physiology", "value": {
+            key: analysis["physiology"][key] for key in ("severity", "confidence", "level")}},
+        {"id": "FACE_PSPI", "modality": "facial", "value": deepcopy(analysis["facial"])},
+    ])
+    return analysis
 
 
 def engine(tmp_path, data=None):
@@ -188,6 +193,68 @@ def test_validator_rejects_assertion_without_bound_sensation_span(tmp_path):
     assert run["status"] == "RECOVER"
     assert run["handoff"]["reasons"]
     assert not run["drafts"]
+
+
+@pytest.mark.parametrize("damage", ["missing_window", "detached_window", "wrong_severity", "low_confidence",
+                                    "detached_face", "unaligned_face"])
+def test_validator_rejects_observations_unbound_to_the_measured_event(tmp_path, damage):
+    analysis = observation()
+    evidence = {item["id"]: item for item in analysis["evidence"]}
+    if damage == "missing_window":
+        analysis["evidence"].remove(evidence["EMG_WINDOW"])
+    elif damage == "detached_window":
+        evidence["EMG_WINDOW"]["value"] = {"start": 2.0, "end": 3.0}
+    elif damage == "wrong_severity":
+        evidence["EMG_SEVERITY"]["value"] = {"severity": "none", "level": 0, "confidence": 0.8}
+    elif damage == "low_confidence":
+        analysis["physiology"]["confidence"] = 0.4
+        evidence["EMG_SEVERITY"]["value"] = {"severity": "moderate", "level": 2, "confidence": 0.4}
+    elif damage == "detached_face":
+        analysis["facial"]["time"] = 12.5
+    else:
+        analysis["facial"]["time"] = 3.0
+        if "FACE_PSPI" in evidence:
+            evidence["FACE_PSPI"]["value"] = deepcopy(analysis["facial"])
+    flow, _ = engine(tmp_path, analysis)
+    run = flow.run(case())
+    assert run["status"] == "RECOVER"
+    assert run["solver"]["status"] == "not_run"
+    assert not run["requirements"]
+
+
+def test_failed_reconciliation_finalizes_current_candidate_for_handoff(tmp_path, monkeypatch):
+    from egra_core.constraints import BraceConstraints
+    def unknown(self):
+        return {"status": "unknown", "model": None, "trace": [], "message": "No optimum established"}
+    monkeypatch.setattr(BraceConstraints, "reconcile", unknown)
+    flow, _ = engine(tmp_path)
+    run = flow.run(case())
+    assert run["status"] == "UNRESOLVED"
+    assert run["candidates"][-1]["outcome"] == "unresolved"
+    assert run["drafts"][0]["requirements"][0]["status"] == "proposed"
+
+
+def test_exhausted_budget_reports_the_actual_handoff_not_another_solver_attempt(tmp_path, monkeypatch):
+    from egra_core import workflow
+    monkeypatch.setattr(workflow, "MAX_RECONCILIATIONS", 0)
+    flow, _ = engine(tmp_path)
+    run = flow.run(case())
+    assert run["status"] == "UNRESOLVED"
+    assert run["candidates"][-1]["outcome"] == "unresolved"
+    assert run["validation_steps"][-1]["status"] == "RECONCILE"
+    assert run["validation_steps"][-1]["next_action"] == "expert_handoff"
+    assert run["handoff"]["reason_code"] == "reconciliation_budget_exhausted"
+
+
+def test_permanent_missing_evidence_reports_no_automatic_resolution_even_at_budget(tmp_path, monkeypatch):
+    from egra_core import workflow
+    monkeypatch.setattr(workflow, "MAX_TRANSITIONS", 2)
+    data = observation()
+    data["semantics"]["activity"] = None
+    flow, _ = engine(tmp_path, data)
+    run = flow.run(case())
+    assert run["status"] == "RECOVER"
+    assert run["handoff"]["reason_code"] == "automatic_resolution_unavailable"
 
 
 def test_successful_retry_is_bounded_traced_and_learned(tmp_path):

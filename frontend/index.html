@@ -19,8 +19,8 @@
     <link rel="stylesheet" href="live-controls.css?v=restored-1" />
     <script src="run-adapter.js?v=restored-1"></script>
     <script src="solver-visuals.js?v=terminology-1"></script>
-    <script src="app.js?v=terminology-1" defer></script>
     <script src="mechanism-paths.js?v=mechanism-1" defer></script>
+    <script src="app.js?v=terminology-1" defer></script>
     <script src="live-workflow.js?v=restored-1" defer></script>
   </head>
   <body>
@@ -103,7 +103,7 @@
           <div class="event-semantics" aria-label="Grounded event semantics">
             <div class="event-semantic" data-event-semantic="location"><small>Location</small><span>Event location</span></div>
             <div class="event-semantic" data-event-semantic="sensation"><small>Sensation</small><span>Sensation</span><b class="source-ref" aria-label="Source: text evidence T1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 6-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 2 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" /></svg><em>Source</em> T1</b></div>
-            <div class="event-semantic" data-event-semantic="activity"><small>Trigger phase</small><span>Activity</span></div>
+            <div class="event-semantic" data-event-semantic="trigger_phase"><small>Trigger phase</small><span>Not loaded</span></div>
             <div class="event-semantic" data-event-semantic="severity"><small>Discomfort severity</small><span>Severity</span><b class="source-ref" aria-label="Source: sEMG evidence E1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 13 4-4m-6 6-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 2 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" /></svg><em>Source</em> E1</b></div>
           </div>
           <div class="evidence-set">
@@ -157,7 +157,7 @@
                   </div>
                   <svg id="boundary-graph" class="boundary-graph" role="img" aria-labelledby="boundary-graph-title boundary-graph-desc" viewBox="0 0 540 220">
                     <title id="boundary-graph-title">Product boundary relations</title>
-                    <desc id="boundary-graph-desc">Initial draft: localized pressure to medial strap to preload decrease, and localized pressure to medial cushion pad to contact area increase. Reconciliation: preload decrease to anti-slip liner to retention increase. Hinge ROM remains fixed.</desc>
+                    <desc id="boundary-graph-desc">Product boundary and adjustment paths for the current case.</desc>
                     <g class="graph-edges" aria-hidden="true"></g>
                     <g class="graph-nodes"></g>
                   </svg>
@@ -172,21 +172,6 @@
                   <span>Candidate</span><span>Origin</span><span>Constraint fit</span><span>Outcome</span>
                 </div>
                 <div id="candidate-paths" class="paths-list" aria-label="Candidate constraint paths"></div>
-                <div class="legacy-solver-hooks" aria-hidden="true">
-                  <div class="graph-heading">
-                    <span id="reconcile-state">READY</span>
-                  </div>
-                  <svg id="solver-flow" role="img" aria-labelledby="solver-flow-title solver-flow-desc" viewBox="0 0 620 190">
-                    <desc id="solver-flow-desc">Three selected requirement paths pass through evidence, product boundary, and stable support gates.</desc>
-                    <g class="solver-lines" aria-hidden="true"></g>
-                    <g class="solver-labels"></g>
-                  </svg>
-                  <div class="candidate-focus" role="group" aria-label="Inspect candidate outcome">
-                    <button type="button" data-candidate="selected" aria-pressed="true">Selected</button>
-                    <button type="button" data-candidate="alternative" aria-pressed="false">Alternative</button>
-                    <button type="button" data-candidate="blocked" aria-pressed="false">Blocked</button>
-                  </div>
-                </div>
               </section>
             </div>
           </section>
@@ -201,7 +186,7 @@
           <div class="output-card phase-reveal" data-phase="4">
             <section class="orthosis-viewer" aria-label="Interactive knee orthosis">
               <div class="model-toolbar">
-                <span>Synthetic knee brace</span>
+                <span id="model-title">Synthetic knee brace</span>
                 <div class="model-actions">
                   <button id="model-spin" type="button" aria-label="Rotate model automatically" aria-pressed="false" title="Auto-rotate" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 8a8 8 0 1 0 1 7M19 3v5h-5"/></svg></button>
                   <button id="model-reset" type="button" aria-label="Reset model view" title="Reset view" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M9 9h6v6H9z"/></svg></button>
@@ -219,17 +204,6 @@
               </div>
             </section>
             <section id="final-requirements" class="final-requirements" aria-label="Three final design requirements"></section>
-            <section class="requirement-summary" hidden aria-label="Validated adjustment">
-              <div class="requirement-path" id="requirement-path" aria-label="Validated requirement">
-                <h3><span class="requirement-number">01</span><span id="requirement-module">Module</span></h3>
-                <div class="adjustment-row"><span id="requirement-parameter">Parameter</span><strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></svg><span id="requirement-direction">Direction</span></strong></div>
-              </div>
-              <p class="requirement-goal"><strong id="requirement-goal">Requirement pending</strong></p>
-              <div class="requirement-facts">
-                <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 7-7 10-4-3-7-6-7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg><span id="requirement-preservation">Preservation</span></span>
-                <span class="mono"><span id="requirement-evidence">Evidence</span></span>
-              </div>
-            </section>
             <div class="output-trace-bar">
               <span id="requirement-trace">Trace</span>
               <button class="trace-trigger" type="button" aria-expanded="false" aria-controls="trace-details">Trace Details <span aria-hidden="true">↗</span></button>
@@ -238,9 +212,9 @@
               <h3>Trace Details</h3>
               <p id="trace-detail-0"></p>
               <p id="trace-detail-1"></p>
-              <p>Source: independently generated schematic brace for this synthetic demo.</p>
-              <p>The strap and cushion illustrate how requirements map to parts.</p>
-              <a id="model-download" href="assets/models/knee-brace-synthetic.glb" download hidden>Download 3D model · GLB</a>
+              <p id="model-source"></p>
+              <p id="model-mapping"></p>
+              <a id="model-download" download hidden>Download 3D model · GLB</a>
               <div class="live-trace-controls">
                 <p id="run-summary">No saved run</p>
                 <label>Review notes <textarea id="confirmation-notes" rows="2"></textarea></label>
@@ -260,7 +234,7 @@
         </aside>
       </section>
 
-      <footer class="provenance">SYNTHETIC / 合成演示数据 · offline rule analysis · schematic 3D model</footer>
+      <footer class="provenance">SYNTHETIC / 合成演示数据 · offline rule analysis · <span id="model-provenance"></span></footer>
     </main>
   </body>
 </html>
