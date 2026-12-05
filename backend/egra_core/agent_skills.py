@@ -7,6 +7,7 @@ import re
 
 from jsonschema import Draft202012Validator
 
+from .context import participant_design_prior
 from .requirements import DELTAS, RULES
 
 
@@ -19,6 +20,7 @@ DIFFERENCE_FIELDS = {
     "task", "side", "event.location", "event.sensation", "event.activity", "event.factor", "event.trigger_phase",
     "participant.prior_migration", "product.liner_adjustable", "product.installed_modules",
 }
+DESIGN_DIFFERENCES = {"event.severity", "participant.allowed_directions", "participant.preferred_directions"}
 
 
 def _pick(record, keys):
@@ -47,6 +49,8 @@ def _event(contract):
     event["reliability"] = _pick(contract["reliability"], ("consistency", "risk", "reasons", "paper_risk"))
     if contract["schema_version"] >= 2:
         event["reliability"].update(_pick(contract["reliability"], ("review_required", "physiology_confidence_threshold")))
+    if contract["schema_version"] >= 3:
+        event["reliability"].update(_pick(contract["reliability"], ("facial_quality",)))
     observation_fields = ("modality", "field", "quote", "start", "end", "normalized", "start_s", "end_s",
                           "level", "severity", "confidence", "available", "pspi", "time_s", "quality", "method")
     event["observations"] = {key: _pick(value, observation_fields) if value is not None else None
@@ -59,15 +63,39 @@ def _event(contract):
     return event
 
 
-def _case_match(retrieval):
+def _case_match(retrieval, version, current_prior):
     match = retrieval.get("best_match") if retrieval.get("status") == "matched" else None
     if not match:
         return {"status": "unmatched", "requirements": [], "differences": []}
     # The local source ID binds the returned draft to storage; it is omitted from the model message.
-    return {"status": "matched", "source_run_id": match["run_id"], "score": match.get("score"),
-            "requirements": [_pick(item, ACTION_FIELDS) for item in match.get("requirements", [])],
-            "differences": [_pick(diff, ("field", "current", "historical")) for diff in retrieval.get("differences", [])
-                            if diff.get("field") in DIFFERENCE_FIELDS]}
+    supported = DIFFERENCE_FIELDS | DESIGN_DIFFERENCES if version >= 5 else DIFFERENCE_FIELDS
+    result = {"status": "matched", "source_run_id": match["run_id"], "score": match.get("score"),
+              "requirements": [_pick(item, ACTION_FIELDS) for item in match.get("requirements", [])],
+              "differences": []}
+    if version >= 5:
+        historical_prior = participant_design_prior(match.get("participant") or {})
+        semantics = match.get("semantics") or {}
+        fields = _pick(semantics, ("location", "sensation", "severity", "trigger_phase"))
+        if "factor" in semantics:
+            fields["contributing_factor"] = semantics["factor"]
+        result["recorded_context"] = {
+            **_pick(match, ("task", "side", "configuration")),
+            "event_fields": fields,
+            "participant_prior": historical_prior,
+            "product": _pick(match.get("product") or {}, ("installed_modules", "liner_adjustable")),
+        }
+    for diff in retrieval.get("differences", []):
+        name = diff.get("field", "")
+        if name not in supported:
+            continue
+        if version >= 5 and name.startswith("participant."):
+            key = name.removeprefix("participant.")
+            current, historical = current_prior.get(key), historical_prior.get(key)
+            if current != historical:
+                result["differences"].append({"field": name, "current": current, "historical": historical})
+        else:
+            result["differences"].append(_pick(diff, ("field", "current", "historical")))
+    return result
 
 
 def _product(boundary, candidates):
@@ -91,15 +119,25 @@ def _solver_basis(run, candidates):
         raise ValueError("The candidate actions must represent the complete solver model.")
     previous = run["drafts"][-1]
     steps = run.get("validation_steps") or []
-    constraints = [_pick(item, ("id", "kind", "label", "expression"))
-                   for item in outcome["trace"] if item.get("satisfied") is True]
+    version = run.get("workflow_version", 4)
+    trace_fields = ("id", "kind", "label", "expression")
+    if version >= 5:
+        trace_fields += ("active", "constrained_parameters", "context_refs", "evidence_ids")
+    constraints = [_pick(item, trace_fields) for item in outcome["trace"] if item.get("satisfied") is True]
     action_constraints = {}
     for identifier, item in {**_catalog(previous["requirements"]), **_catalog(candidates)}.items():
-        parameter = re.compile(r"\b" + re.escape(item["parameter"]) + r"\b")
-        action_constraints[identifier] = [row["id"] for row in constraints if row["id"] != "H_DOMAIN"
-                                          and (row["id"] == item["rule_id"] or parameter.search(row.get("expression", "")))]
+        if version >= 5:
+            action_constraints[identifier] = [
+                row["id"] for row in constraints if row["id"] != "H_DOMAIN" and row.get("active") is True
+                and item["parameter"] in row.get("constrained_parameters", ())
+            ]
+        else:
+            parameter = re.compile(r"\b" + re.escape(item["parameter"]) + r"\b")
+            action_constraints[identifier] = [row["id"] for row in constraints if row["id"] != "H_DOMAIN"
+                                              and (row["id"] == item["rule_id"] or parameter.search(row.get("expression", "")))]
+    previous_fields = (*CANDIDATE_FIELDS, "reason", "uncertainty") if version >= 5 else CANDIDATE_FIELDS
     basis = {"source_draft_version": previous["version"],
-            "previous_draft": [_pick(item, CANDIDATE_FIELDS)
+            "previous_draft": [_pick(item, previous_fields)
                                for item in previous["requirements"]],
             "draft_conflicts": list(steps[-1].get("conflicts", [])) if steps else [],
             "model": dict(model), "constraints": constraints, "action_constraints": action_constraints}
@@ -117,9 +155,11 @@ def prepare_skill(skill, run, event_contract, candidate_requirements):
         raise ValueError("Unknown requirement skill.")
     _catalog(candidate_requirements)
     context = run["context"]
+    version = run.get("workflow_version", 4)
+    participant = context["participant_prior"]
+    prior = participant_design_prior(participant) if version >= 5 else _pick(participant, ("prior_migration",))
     payload = {"event": _event(event_contract),
-               "participant_prior": _pick(context["participant_prior"], ("prior_migration",)),
-               "case_match": _case_match(context["case_match"]),
+               "participant_prior": prior, "case_match": _case_match(context["case_match"], version, prior),
                "product_boundary": _product(context["product_boundary"], candidate_requirements),
                "candidates": [_pick(item, CANDIDATE_FIELDS) for item in candidate_requirements]}
     if skill == "reconciliation":
@@ -166,13 +206,21 @@ def _history_sources(match, history, selected):
     previous = _catalog(match["requirements"])
     for identifier, item in _decisions_by_id(history, "requirement_id", previous).items():
         decision, candidate = item["disposition"], item["candidate_id"]
+        cited = set(item.get("difference_fields", []))
+        if not cited <= {diff["field"] for diff in match["differences"]}:
+            raise ValueError("Historical difference_fields must refer to recorded differences for this match.")
         if decision == "excluded":
             if candidate is not None:
                 raise ValueError("An excluded historical requirement cannot be attached to a candidate.")
             continue
         if candidate not in selected or candidate in sources:
             raise ValueError("Historical adaptation requires one distinct selected requirement.")
-        same_action = _action(previous[identifier]) == _action(selected[candidate])
+        old, new = previous[identifier], selected[candidate]
+        same_action = _action(old) == _action(new)
+        if "recorded_context" in match:
+            same_action = same_action and all(old.get(key) in (None, new[key]) for key in ("target", "design_goal"))
+            if decision == "adapted" and same_action and not cited:
+                raise ValueError("An unchanged action and goal require difference_fields explaining the adaptation.")
         if decision == "retained" and not same_action:
             raise ValueError("A changed historical action cannot be marked retained.")
         if decision == "adapted" and same_action and not match["differences"]:
@@ -186,7 +234,8 @@ def formulation_adaptation(reply):
     history = reply["history"]
     changes = [{"id": row["candidate_id"] or row["requirement_id"], "historical_id": row["requirement_id"],
                 "action": row["disposition"] if row["candidate_id"] else "excluded_from_initial_draft",
-                "reason": row["reason"]} for row in history]
+                "reason": row["reason"],
+                **_pick(row, ("difference_fields",))} for row in history]
     traced = {row["candidate_id"] for row in history}
     for decision in reply["decisions"]:
         identifier = decision["candidate_id"]

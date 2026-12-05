@@ -113,11 +113,42 @@ def test_report_distinguishes_direct_evidence_from_action_added_in_reconciliatio
     from test_agent_trace import GroundedProvider
 
     run = Workflow(tmp_path, Storage(tmp_path / "runs.db"), sensing_fn=lambda *_: observation(),
-                   provider=GroundedProvider(excluded={"REQ-STRAP"})).run(case())
+                   provider=GroundedProvider(excluded={"REQ-CUSHION"})).run(case())
     table = run_report(run, tmp_path).partition("<h2>Requirements</h2>")[2].partition("</table>")[0]
-    strap_row = next(row for row in table.split("</tr>") if "strap_preload" in row)
-    assert "<td>direct</td>" in strap_row and "<td>added</td>" in strap_row
-    assert "D1_CONTACT_RELIEF" in strap_row
+    liner_row = next(row for row in table.split("</tr>") if "liner_retention" in row)
+    assert "<td>reconciled</td>" in liner_row and "<td>added</td>" in liner_row
+    assert "D4_RETENTION_COMPENSATION" in liner_row
+
+
+def test_reconciliation_receives_the_draft_and_rejects_a_vacuously_satisfied_liner_rule(tmp_path):
+    import json
+    from test_agent_trace import GroundedProvider
+
+    class InspectingProvider(GroundedProvider):
+        def complete(self, messages):
+            data = json.loads(messages[1]["content"])
+            reply = super().complete(messages)
+            if "solver" in data:
+                self.solver = data["solver"]
+                if self.calls == 2:
+                    next(row for row in reply["decisions"] if row["candidate_id"] == "REQ-LINER")[
+                        "constraint_ids"] = ["H_FIXED_LINER"]
+            return reply
+
+    provider = InspectingProvider()
+    run = Workflow(tmp_path, Storage(tmp_path / "runs.db"), sensing_fn=lambda *_: observation(),
+                   provider=provider).run(case())
+    assert run["status"] == "VALID"
+    assert [call["outcome"] for call in run["execution"]["skill_calls"]] == ["accepted", "invalid_output", "accepted"]
+    applicable = provider.solver["action_constraints"]
+    trace = {row["id"]: row for row in provider.solver["constraints"]}
+    assert trace["E_MIGRATION"]["context_refs"] == ["/context/participant_prior/prior_migration"]
+    assert trace["D1_CONTACT_RELIEF"]["evidence_ids"]
+    assert "D4_RETENTION_COMPENSATION" in applicable["REQ-LINER"]
+    assert {"H_FIXED_LINER", "D5_NO_UNNEEDED_CHANGE"}.isdisjoint(applicable["REQ-LINER"])
+    assert "D4_RETENTION_COMPENSATION" not in applicable["REQ-STRAP"]
+    for source, projected in zip(run["drafts"][0]["requirements"], provider.solver["previous_draft"]):
+        assert projected["reason"] == source["reason"] and projected["uncertainty"] == source["uncertainty"]
 
 
 def test_formulation_receives_the_product_rules_used_by_the_solver(tmp_path):

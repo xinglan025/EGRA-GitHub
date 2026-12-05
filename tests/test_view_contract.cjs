@@ -11,6 +11,26 @@ const { createTransport } = require('../frontend/live-workflow.js');
 const savedRun = require('./fixtures/valid-run.cjs')();
 const {deriveCheckRows}=require('../frontend/solver-visuals.js');
 
+test('a validated cushion-only draft displays the selected design goal and its own evidence', () => {
+  const run=structuredClone(savedRun);
+  run.workflow_version=5;
+  run.confirmable=true;
+  run.requirements=run.requirements.filter(row=>row.module==='cushion');
+  run.solver.model.strap_preload=0;
+  run.solver.model.liner_retention=0;
+  const view=deriveViewModel(adaptRun(run).model);
+  assert.deepEqual(view.requirements.map(row=>row.number),['02']);
+  assert.deepEqual(view.requirement.path,['Medial cushion pad','Contact area','Increase']);
+  assert.equal(partPresentation('strap', true, ['cushion']).pin, null);
+  assert.equal(partPresentation('cushion', true, ['cushion']).pin, '02');
+  delete run.confirmable;
+  run.drafts=[{kind:'initial',version:1,requirements:structuredClone(run.requirements)}];
+  run.validation_steps=[{status:'VALID',solver_status:'sat',draft_version:1}];
+  assert.equal(adaptRun(run).valid,true);
+  run.drafts[0].requirements[0].direction='decrease';
+  assert.equal(adaptRun(run).valid,false);
+});
+
 test('the draft that introduced the current action is independent of its evidence origin', () => {
   const run=structuredClone(savedRun);
   const [strap,cushion,liner]=run.requirements;
@@ -122,12 +142,15 @@ test('A required run review and skipped retrieval retain their recorded statuses
 
 test('A qualified event may require review while its Equation 9 risk flag is clear', () => {
   const run = structuredClone(savedRun);
-  run.workflow_version = 4;
   run.review_required = true;
   run.analysis.reliability.risk = true;
-  run.evidence_contract = {schema_version:2,reliability:{risk:false,review_required:true}};
-  const {model} = adaptRun(run);
-  assert.equal(model.event.reliability.find(item => item.id === 'risk').label, 'Not flagged');
+  for (const [workflow, schema] of [[4,2], [5,3]]) {
+    run.workflow_version = workflow;
+    run.evidence_contract = {schema_version:schema,reliability:{risk:false,review_required:true}};
+    assert.equal(adaptRun(run).model.event.reliability.find(item => item.id === 'risk').label, 'Not flagged');
+    run.evidence_contract = null;
+    assert.equal(adaptRun(run).model.event.reliability.find(item => item.id === 'risk').label, 'Not assessed');
+  }
 });
 
 test('A conflicting reported side stays attached to the evidence and unavailable PSPI has no numeric value', () => {

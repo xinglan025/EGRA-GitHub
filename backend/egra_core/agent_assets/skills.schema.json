@@ -16,6 +16,8 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["candidate_id", "evidence_ids", "reason", "uncertainty", "disposition"],
+            "if": {"properties": {"disposition": {"const": "select"}}},
+            "then": {"properties": {"evidence_ids": {"minItems": 1}}},
             "properties": {
               "candidate_id": {
                 "type": "string",
@@ -65,12 +67,21 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["requirement_id", "disposition", "candidate_id", "reason"],
+            "if": {"properties": {"disposition": {"const": "excluded"}}},
+            "then": {"properties": {"candidate_id": {"type": "null"}}},
+            "else": {"properties": {"candidate_id": {"type": "string", "minLength": 1, "pattern": "\\S"}}},
             "properties": {
               "requirement_id": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 160,
                 "pattern": "\\S"
+              },
+              "difference_fields": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S"},
+                "uniqueItems": true,
+                "maxItems": 64
               },
               "disposition": {
                 "enum": ["retained", "adapted", "excluded"]
@@ -110,6 +121,8 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["candidate_id", "evidence_ids", "reason", "uncertainty", "change", "constraint_ids"],
+            "if": {"properties": {"change": {"enum": ["preserved", "added", "revised"]}}},
+            "then": {"properties": {"evidence_ids": {"minItems": 1}}},
             "properties": {
               "candidate_id": {
                 "type": "string",

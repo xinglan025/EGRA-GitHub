@@ -87,7 +87,7 @@ def run_report(run: dict, data_root: Path) -> str:
     reliability = _mapping(analysis.get("reliability"))
     contract = _mapping(run.get("evidence_contract"))
     flags = (run.get("review_required"), reliability.get("risk"))
-    if run.get("workflow_version") == 4 or contract.get("schema_version") == 2:
+    if run.get("workflow_version") in (4, 5) or contract.get("schema_version") in (2, 3):
         event_risk = _mapping(contract.get("reliability")).get("risk")
         risk = "Flagged" if event_risk is True else "No additional risk flag" if event_risk is False else "Unassessed"
     elif any(flag is True for flag in flags):
@@ -105,8 +105,9 @@ def run_report(run: dict, data_root: Path) -> str:
 
     items = run.get("requirements")
     columns = {
-        "Target": "target", "Module": "module", "Parameter": "parameter", "Direction": "direction",
-        "Reason": "reason", "Evidence": "evidence_ids", "Engineering basis": "origin", "Status": "status",
+        "Design goal": "design_goal", "Target": "target", "Module": "module", "Parameter": "parameter",
+        "Direction": "direction", "Reason": "reason", "Evidence": "evidence_ids", "Uncertainty": "uncertainty",
+        "Engineering basis": "origin", "Status": "status",
     }
     if isinstance(items, list) and any(_mapping(item).get("reconciliation_basis") for item in items):
         columns.update({"Change from previous draft": "change", "Supporting constraints": "constraint_ids"})

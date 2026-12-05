@@ -87,6 +87,11 @@ def test_adjustable_liner_reconciles_actual_z3_constraints(tmp_path):
     assert set(first_pass["conflicts"]) <= {constraint["id"] for constraint in first_pass["constraints"]}
     assert first_pass["solver_status"] == "unsat"
     assert run["reconciliation"]["objective"]["priorities"][0]["id"] == "preserve_initial_strap_preload"
+    optimum = {row["id"]: row for row in run["reconciliation"]["trace"]}
+    assert optimum["H_FIXED_LINER"]["active"] is False
+    assert optimum["D5_NO_UNNEEDED_CHANGE"]["active"] is False
+    assert optimum["D4_RETENTION_COMPENSATION"]["active"] is True
+    assert optimum["D4_RETENTION_COMPENSATION"]["constrained_parameters"] == ["liner_retention"]
     assert run["event_package"]["fields"]["trigger_phase"]["context"] == ["task", "boundary"]
     assert run["event_package"]["fields"]["severity"]["evidence_ids"] == ["EMG_SEVERITY"]
     assert all(s["elapsed_ms"] >= 0 for s in run["stages"])
@@ -101,6 +106,10 @@ def test_fixed_liner_is_unsatisfiable_and_not_confirmable(tmp_path):
     assert run["solver"]["status"] == "unsat"
     assert run["solver"]["model"] is None
     assert "H_FIXED_LINER" in run["handoff"]["conflicts"]
+    sources = {row["id"]: row for row in run["handoff"]["conflict_sources"]}
+    assert set(sources) == set(run["handoff"]["conflicts"])
+    assert sources["H_FIXED_LINER"]["context_refs"] == ["/context/product_boundary/modules/liner/adjustable"]
+    assert run["context"]["product_boundary"]["modules"]["liner"]["adjustable"] is False
     assert [r["id"] for r in run["handoff"]["requirements"]] == ["REQ-STRAP", "REQ-CUSHION"]
     assert len(run["solver"]["unsat_core"]) >= 3
     assert any(c["satisfied"] is False for c in run["constraints"])
@@ -243,8 +252,13 @@ def test_formulation_offers_only_actions_within_the_current_product_boundary(tmp
     run = flow.run(entry)
     assert [r["id"] for r in (run["drafts"][0]["requirements"] if run["drafts"] else [])] == initial
     assert set(run["formulation"]["boundary_exclusions"]) == {"REQ-STRAP", "REQ-CUSHION"} - set(initial)
-    assert run["status"] == "UNRESOLVED" and store.confirmed_memory() == []
-    if not initial:
+    if initial:
+        assert run["status"] == "VALID"
+        assert [item["id"] for item in run["requirements"]] == ["REQ-STRAP", "REQ-LINER"]
+        store.confirm(run["run_id"], "confirm")
+        assert len(store.confirmed_memory()) == 1
+    else:
+        assert run["status"] == "UNRESOLVED" and store.confirmed_memory() == []
         assert run["handoff"]["reason_code"] == "no_feasible_candidate"
         assert run["execution"]["llm_calls"] == 0
 
@@ -259,6 +273,34 @@ def test_failed_reconciliation_finalizes_current_candidate_for_handoff(tmp_path,
     assert run["status"] == "UNRESOLVED"
     assert run["candidates"][-1]["outcome"] == "unresolved"
     assert run["drafts"][0]["requirements"][0]["status"] == "proposed"
+
+
+def test_individual_limit_on_compensating_liner_is_a_traced_hard_conflict(tmp_path):
+    entry = case()
+    entry["participant"]["allowed_directions"] = {"liner_retention": []}
+    flow, store = engine(tmp_path)
+    run = flow.run(entry)
+    assert run["status"] == "UNRESOLVED" and not store.confirmed_memory()
+    restricted = next(row for row in run["handoff"]["conflict_sources"] if row["id"] == "H_INDIVIDUAL_LINER")
+    assert restricted["context_refs"] == ["/context/participant_prior/allowed_directions/liner_retention"]
+
+
+def test_solver_orders_preferences_after_selected_goals_and_keeps_unselected_actions_neutral():
+    from egra_core.constraints import BraceConstraints
+    from egra_core.context import product_boundary
+    from egra_core.requirements import CUSHION
+
+    entry = case()
+    entry["participant"]["preferred_directions"] = {"strap_preload": "decrease", "liner_retention": "increase"}
+    boundary = product_boundary(entry, observation()["semantics"])
+    selected = [{"parameter": CUSHION.parameter, "direction": "increase", "evidence_ids": ["TXT_LOCATION"]}]
+    optimum = BraceConstraints(entry, boundary, selected).reconcile()
+    assert optimum["model"] == {"strap_preload": 0, "cushion_contact_area": 1, "liner_retention": 0}
+    assert [(p["id"], p["satisfied"]) for p in optimum["objective"]["priorities"]] == [
+        ("preserve_initial_cushion_contact_area", True),
+        ("prefer_individual_strap_preload", False), ("prefer_individual_liner_retention", False),
+        ("avoid_unneeded_strap_preload_change", True), ("avoid_unneeded_liner_retention_change", True),
+    ]
 
 
 def test_exhausted_budget_reports_the_actual_handoff_not_another_solver_attempt(tmp_path, monkeypatch):
@@ -300,9 +342,21 @@ def test_successful_retry_is_bounded_traced_and_learned(tmp_path):
     assert run["status"] == "VALID"
     assert calls == 2
     assert [step["status"] for step in run["validation_steps"]] == ["RECOVER", "RECONCILE", "VALID"]
-    assert run["recovery_attempts"] == [{"action": "retry_sensing", "source": "built_in"}]
+    plan = {"action": "retry_sensing", "source": "built_in", "category": "transient_io", "checkpoint": "localize"}
+    assert run["validation_steps"][0]["recovery_plan"] == plan
+    assert run["recovery_attempts"] == [plan]
     assert Storage(store.db_path).recovery_strategies() == ["retry_sensing"]
     assert store.get_run(run["run_id"]) == run
+    calls = 0
+    restarted = Workflow(tmp_path, Storage(store.db_path), sensing_fn=interrupted_once)
+    repeat = restarted.run(case())
+    assert repeat["validation_steps"][0]["recovery_plan"] == {**plan, "source": "workflow_memory"}
+    assert repeat["recovery_attempts"] == [{**plan, "source": "workflow_memory"}]
+    assert repeat["execution"]["agent_steps"] == 6
+    from egra_core.requirements import is_confirmable_snapshot
+    assert is_confirmable_snapshot(repeat)
+    repeat["recovery_attempts"][0]["source"] = "built_in"
+    assert not is_confirmable_snapshot(repeat)
 
 
 def test_repeated_interruption_hands_off_without_learning(tmp_path):

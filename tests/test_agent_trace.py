@@ -71,12 +71,17 @@ def test_model_workflow_can_confirm_and_retrieve_accepted_decisions(tmp_path, mi
 def test_selected_subset_and_confirmed_history_keep_their_model_provenance(tmp_path):
     store, first = execute(tmp_path, GroundedProvider(excluded=["REQ-STRAP"]))
     assert [r["id"] for r in first["drafts"][0]["requirements"]] == ["REQ-CUSHION"]
-    assert {r["id"] for r in first["requirements"] if r["reconciliation_basis"]["change"] == "added"} == {
-        "REQ-STRAP", "REQ-LINER"}
+    assert [r["id"] for r in first["requirements"]] == ["REQ-CUSHION"]
+    assert first["reconciliation"] is None
+    assert first["solver"]["model"] == {"strap_preload": 0, "cushion_contact_area": 1, "liner_retention": 0}
+    evidence = next(row for row in first["constraints"] if row["id"] == "E_CONTACT")
+    assert evidence["evidence_ids"] == first["requirements"][0]["evidence_ids"]
     store.confirm(first["run_id"], "confirm")
     _, second = execute(tmp_path, GroundedProvider())
     assert second["retrieval"]["best_match"]["run_id"] == first["run_id"]
-    assert all(r["adapted_from"]["run_id"] == first["run_id"] for r in second["drafts"][0]["requirements"])
+    sources = {r["id"]: r.get("adapted_from") for r in second["drafts"][0]["requirements"]}
+    assert sources["REQ-CUSHION"]["run_id"] == first["run_id"]
+    assert sources["REQ-STRAP"] is None
     assert is_confirmable_snapshot(second)
 
 
@@ -109,6 +114,7 @@ def model_run(tmp_path_factory):
     "missing_calls", "counter", "version", "sequence", "digest", "zero_digest", "receipt", "wrong_model",
     "lost_acceptance", "invented_evidence", "altered_initial_draft", "altered_final_draft",
     "bad_constraint", "history", "missing_stage", "wrong_conflict_step", "wrong_optimum", "offline_claim",
+    "reordered_soft_goals", "false_optimization_status", "inactive_rule_called_active", "incorrect_next_action",
     "step_count", "reconcile_count", "exceeded_configured_calls", "ground_error", "removed_evidence_status",
 ])
 def test_inconsistent_model_archive_cannot_enter_memory(model_run, damage):
@@ -133,7 +139,12 @@ def test_inconsistent_model_archive_cannot_enter_memory(model_run, damage):
     if damage == "history": run["formulation"]["adaptation"] = []
     if damage == "missing_stage": run["stages"] = [s for s in run["stages"] if s["name"] != "reconcile"]
     if damage == "wrong_conflict_step": run["validation_steps"][0]["status"] = "VALID"
+    if damage == "incorrect_next_action": run["validation_steps"][0]["next_action"] = "finalize"
     if damage == "wrong_optimum": run["reconciliation"]["model"]["liner_retention"] = 0
+    if damage == "reordered_soft_goals": run["reconciliation"]["objective"]["priorities"].reverse()
+    if damage == "false_optimization_status": run["reconciliation"]["objective"]["priorities"][-1]["satisfied"] = True
+    if damage == "inactive_rule_called_active":
+        next(row for row in run["reconciliation"]["trace"] if row["id"] == "H_FIXED_LINER")["active"] = True
     if damage == "offline_claim": execution.update(provider="offline", model=None, llm_calls=0, skill_calls=[])
     if damage == "step_count": execution["agent_steps"] = 0
     if damage == "reconcile_count": execution["reconciliation_cycles"] = 0

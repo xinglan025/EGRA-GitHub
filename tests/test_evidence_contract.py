@@ -34,7 +34,7 @@ def test_contract_grounds_five_fields_and_keeps_the_original_package(events):
     original = deepcopy(package)
     result = api.build_evidence_contract(case, analysis, package)
     api.validate_evidence_contract(result)
-    assert result["schema_version"] == 2
+    assert result["schema_version"] == 3
     assert set(result["fields"]) == {"location", "sensation", "severity", "trigger_phase", "contributing_factor"}
     assert result["fields"]["trigger_phase"] == {"value": None, "evidence_ids": [], "context_refs": []}
     assert result["fields"]["contributing_factor"] == {"value": "strap pressure", "evidence_ids": ["TXT_FACTOR"],
@@ -45,7 +45,8 @@ def test_contract_grounds_five_fields_and_keeps_the_original_package(events):
     assert result["observations"]["FACE_PSPI"]["time_s"] == 12.0
     assert result["observations"]["FACE_PSPI"]["pspi"] == pytest.approx(6.2)
     assert result["observations"]["FACE_PSPI"]["representative_frame"] == {
-        "media_slot": "frame", "kind": "synthetic_schematic", "time_s": 12.0}
+        "media_slot": "face", "kind": "synthetic_schematic", "time_s": 12.0}
+    assert result["reliability"]["facial_quality"] == result["observations"]["FACE_PSPI"]["quality"]
     severity = result["observations"]["EMG_SEVERITY"]
     assert severity["severity"] == "moderate"
     assert severity["confidence"] == analysis["physiology"]["confidence"]
@@ -64,6 +65,7 @@ def test_missing_face_keeps_the_observed_absence(events):
     assert result["reliability"]["consistency"] == "undetermined"
     assert result["reliability"]["risk"] is False and result["reliability"]["review_required"] is True
     assert face["representative_frame"] is None
+    assert result["reliability"]["facial_quality"] is None
 
 
 @pytest.mark.parametrize("path,value", [
@@ -199,3 +201,59 @@ def test_another_media_slot_cannot_be_cited_as_the_representative_frame(events):
         face["frame_url"] = "/datasets/other/frame.png"
     event = contract_api().build_evidence_contract(case, analysis, build_event_package(case, analysis))
     assert event["observations"]["FACE_PSPI"]["representative_frame"] is None
+
+
+def test_archived_v2_keeps_original_frame_and_reliability_shape(events):
+    event = contract_api().build_evidence_contract(*events["A24"], schema_version=2)
+    assert event["observations"]["FACE_PSPI"]["representative_frame"]["media_slot"] == "frame"
+    assert "facial_quality" not in event["reliability"]
+
+
+def test_v3_checks_reliability_quality_against_measured_frame(events):
+    event = contract_api().build_evidence_contract(*events["A24"])
+    event["reliability"]["facial_quality"] = None
+    with pytest.raises(contract_api().EvidenceContractError, match="facial_quality"):
+        contract_api().validate_evidence_contract(event)
+
+
+def test_unmapped_span_survives_without_a_normalized_value(events):
+    case, analysis, _ = deepcopy(events["A24"])
+    analysis["semantics"]["factor"] = None
+    row = next(item for item in analysis["evidence"] if item["id"] == "TXT_FACTOR")
+    row["value"].pop("normalized")
+    event = contract_api().build_evidence_contract(case, analysis, build_event_package(case, analysis))
+    assert event["fields"]["contributing_factor"] == {"value": None, "evidence_ids": [], "context_refs": []}
+    observed = event["observations"]["TXT_FACTOR"]
+    assert observed["quote"] == event["raw_text"][observed["start"]:observed["end"]] == row["value"]["span"]["text"]
+    assert "normalized" not in observed and event["reliability"]["review_required"]
+
+
+def test_two_reported_sides_preserve_their_separate_observations(events):
+    from egra_core.report_semantics import extract_report
+    case, analysis, _ = deepcopy(events["A24"])
+    case["raw_text"] = "下楼时左膝内侧压迫，绑带过紧。右膝也有压迫。"
+    analysis["semantics"], rows = extract_report(case["raw_text"], case["side"])
+    analysis["evidence"] = [item for item in analysis["evidence"] if item["modality"] != "text"] + rows
+    package = build_event_package(case, analysis)
+    event = contract_api().build_evidence_contract(case, analysis, package)
+    side = event["context"]["reported_side"]
+    assert side["value"] == "ambiguous"
+    assert {event["observations"][ref]["normalized"] for ref in side["evidence_ids"]} == {"left", "right"}
+    assert event["reliability"]["review_required"] and grounding_issues(case, package)
+    side["evidence_ids"] = side["evidence_ids"][:1]
+    with pytest.raises(contract_api().EvidenceContractError, match="reported_side"):
+        contract_api().validate_evidence_contract(event)
+
+
+@pytest.mark.parametrize("confidence,threshold,admit", [(0.65, 0.70, False), (0.55, 0.50, True), (0.65, 0.65, True)])
+def test_admission_honors_the_recorded_confidence_threshold(events, confidence, threshold, admit):
+    case, analysis, _ = deepcopy(events["A24"])
+    analysis["reliability"].pop("paper_risk")
+    analysis["reliability"]["physiology_confidence_threshold"] = threshold
+    analysis["physiology"]["confidence"] = confidence
+    analysis["physiology"].pop("class_probabilities")
+    next(item["value"] for item in analysis["evidence"] if item["id"] == "EMG_SEVERITY")["confidence"] = confidence
+    package = build_event_package(case, analysis)
+    event = contract_api().build_evidence_contract(case, analysis, package)
+    assert event["reliability"]["risk"] is not admit
+    assert (not grounding_issues(case, package)) is admit

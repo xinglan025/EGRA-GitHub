@@ -253,7 +253,8 @@ def test_archived_report_omits_unverified_schematic(generated, tmp_path):
         inputs = [case["signal_path"], case["face_au_path"], "A24/calibration.json"]
         assert run["case"]["input_sha256"] == {
             path: sha256((root / path).read_bytes()).hexdigest() for path in inputs}
-        media_paths = {"face": case["frame_path"], "movement": case["movement_frame_path"],
+        frame_slot = run["evidence_contract"]["observations"]["FACE_PSPI"]["representative_frame"]["media_slot"]
+        media_paths = {frame_slot: case["frame_path"], "frame": case["frame_path"], "movement": case["movement_frame_path"],
                        "video": case["video_path"], **{f"movement-{i}": frame["path"]
                            for i, frame in enumerate(case["movement_frames"], 1)}}
         for slot, path in media_paths.items():
@@ -272,6 +273,7 @@ def test_archived_report_omits_unverified_schematic(generated, tmp_path):
         assert "data:image/png;base64," in client.get(report_url).text
         shutil.copyfile(root / "A24" / "movement-03.png", root / case["frame_path"])
         assert client.get(f"{media_url}/face").status_code == 404
+        assert client.get(f"{media_url}/frame").status_code == 404
         for slot in ("movement", "video"):
             with (root / media_paths[slot]).open("ab") as file:
                 file.write(b"changed")

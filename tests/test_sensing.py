@@ -574,6 +574,55 @@ def test_activity_elsewhere_in_recording_precludes_a_task_wide_negative(tmp_path
     assert boundary["task_peak"]["start"] == 8
 
 
+@pytest.mark.parametrize("task,reported", [
+    ("level walking", "平地行走"), ("stair ascent", "上楼梯"),
+    ("sit-to-stand", "从坐位起立"), ("stair descent", "下台阶"),
+])
+def test_explicit_study_activity_reaches_a_confirmable_draft_and_stays_distinct_from_phase(tmp_path, task, reported):
+    from egra_core.requirements import is_confirmable_snapshot
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], "4.25,0.96,3,0,0,0,0,0\n")
+    text = f"{reported}时，左膝内侧有压迫，绑带太紧。"
+    run, store = run_observed_case(tmp_path, {**case, "task": task, "raw_text": text})
+    assert run["status"] == "VALID", run["recovery_reasons"]
+    assert is_confirmable_snapshot(store.get_run(run["run_id"]))
+    event = run["evidence_contract"]
+    assert event["context"]["activity"]["value"] == task
+    assert event["observations"]["TXT_ACTIVITY"]["quote"] == reported
+    assert event["fields"]["trigger_phase"]["value"] is None
+
+
+@pytest.mark.parametrize("text,activity,denied", [
+    ("以前下楼时不适，现在平地步行时未感到任何不适。", "level walking", True),
+    ("上台阶时没有任何不适。", "stair ascent", True),
+    ("从坐位起立时未感到任何不适。", "sit-to-stand", True),
+    ("平地行走时没有任何不适，上楼时没有任何不适。", None, False),
+    ("上楼还是下楼时左膝内侧有压迫。", None, False),
+    ("可能在平地行走时有压迫。", None, False),
+    ("以前上楼时有压迫。", None, False),
+    ("没有上楼，膝内侧有压迫。", None, False),
+])
+def test_study_activity_requires_one_current_task_and_preserves_explicit_denial(text, activity, denied):
+    from egra_core.report_semantics import extract_report
+    semantics, evidence = extract_report(text, "left")
+    assert semantics["activity"] == activity
+    assert (semantics["discomfort_report"]["status"] == "explicitly_denied") is denied
+    assert sum(item["id"] == "TXT_ACTIVITY" for item in evidence) == int(activity is not None)
+
+
+def test_negative_with_two_explicit_tasks_cannot_be_applied_to_the_recorded_task(tmp_path):
+    case = grid_case(tmp_path, (4.5, 5.0))
+    run, _ = run_observed_case(tmp_path, {**case, "task": "level walking",
+                                          "raw_text": "平地行走时没有任何不适，上楼时没有任何不适。"})
+    assert run["status"] == "RECOVER" and run["event_package"] is None
+
+
+def test_legacy_positive_replay_uses_its_original_single_task_vocabulary():
+    from egra_core.report_semantics import extract_report
+    text = "下楼梯或平地行走时，左膝内侧受压迫，绑带太紧。"
+    assert extract_report(text, "left")[0]["activity"] is None
+    assert extract_report(text, "left", legacy_activity=True)[0]["activity"] == "stair descent"
+
+
 @pytest.mark.parametrize("text,expected", [
     ("下楼梯时，左膝内侧接触处的压迫已消失，绑带太紧的问题已解决。", "RECOVER"),
     ("以前下楼梯时，左膝内侧接触处有压迫，绑带太紧。现在膝关节活动正常。", "RECOVER"),

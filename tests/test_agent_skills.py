@@ -144,6 +144,30 @@ def test_unmatched_run_cannot_adopt_history():
     assert "adapted_from" not in api.apply_skill("formulation", payload, reply, choices)[0]
 
 
+def test_published_skill_schema_expresses_evidence_and_history_dispositions():
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads((skills().ASSETS / "skills.schema.json").read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    reply = initial_reply()
+    assert validator.is_valid(reply)
+    reply["history"][1]["candidate_id"] = "X"
+    assert not validator.is_valid(reply)
+    reply["history"][1]["candidate_id"] = None
+    reply["history"][0]["candidate_id"] = None
+    assert not validator.is_valid(reply)
+    reply = initial_reply()
+    reply["decisions"][0]["evidence_ids"] = []
+    assert not validator.is_valid(reply)
+    _, _, _, reply = reconciliation()
+    assert validator.is_valid(reply)
+    reply["decisions"][-1]["evidence_ids"] = []
+    assert validator.is_valid(reply)
+    reply["decisions"][0]["evidence_ids"] = []
+    assert not validator.is_valid(reply)
+
+
 def test_case_match_exposes_recorded_trigger_phase_differences_for_adaptation():
     api = skills()
     run, event, choices = inputs()
@@ -152,6 +176,82 @@ def test_case_match_exposes_recorded_trigger_phase_differences_for_adaptation():
     payload = api.prepare_skill("formulation", run, event, choices)
     sent = json.loads(api.skill_messages("formulation", payload)[1]["content"])
     assert difference in sent["case_match"]["differences"]
+
+
+def test_matched_skill_receives_anonymized_historical_context_and_verified_difference_refs():
+    api = skills()
+    run, event, choices = inputs()
+    run["workflow_version"] = 5
+    match = run["retrieval"]["best_match"]
+    match.update(task="walk", side="right", configuration="M",
+                 semantics={"severity": "mild", "factor": "strap pressure", "raw_text": "secret-note"},
+                 product={"liner_adjustable": False, "private_note": "secret-device"})
+    match["participant"]["prior_migration"] = False
+    difference = {"field": "event.severity", "historical": "mild", "current": "moderate"}
+    run["retrieval"]["differences"].append(difference)
+    payload = api.prepare_skill("formulation", run, event, choices)
+    sent = json.loads(api.skill_messages("formulation", payload)[1]["content"])
+    historical = sent["case_match"]["recorded_context"]
+    assert historical["event_fields"] == {"severity": "mild", "contributing_factor": "strap pressure"}
+    assert historical["participant_prior"] == {"prior_migration": False}
+    assert historical["product"] == {"liner_adjustable": False}
+    assert (historical["task"], historical["configuration"], historical["side"]) == ("walk", "M", "right")
+    assert difference in sent["case_match"]["differences"]
+    assert not any(value in json.dumps(sent) for value in ("secret-", "sensitive-case", "internal-record"))
+
+    reply = initial_reply()
+    row = reply["history"][0]
+    row["disposition"] = "adapted"
+    with pytest.raises(ValueError, match="difference_fields"):
+        api.apply_skill("formulation", payload, reply, choices)
+    row["difference_fields"] = ["event.severity"]
+    assert api.apply_skill("formulation", payload, reply, choices)[0]["adapted_from"]["action"] == "adapted"
+    assert api.formulation_adaptation(reply)[0]["difference_fields"] == ["event.severity"]
+    row["difference_fields"] = ["event.factor"]
+    with pytest.raises(ValueError, match="difference_fields"):
+        api.apply_skill("formulation", payload, reply, choices)
+
+
+def test_historical_action_with_a_changed_design_goal_requires_adaptation():
+    api = skills()
+    run, event, choices = inputs()
+    run["workflow_version"] = 5
+    run["retrieval"]["differences"] = []
+    run["retrieval"]["best_match"]["requirements"][0]["design_goal"] = "A different historical intent"
+    payload = api.prepare_skill("formulation", run, event, choices)
+    reply = initial_reply()
+    with pytest.raises(ValueError, match="retained"):
+        api.apply_skill("formulation", payload, reply, choices)
+    reply["history"][0]["disposition"] = "adapted"
+    assert api.apply_skill("formulation", payload, reply, choices)[0]["adapted_from"]["action"] == "adapted"
+
+
+def test_both_skills_receive_recorded_parameter_restrictions_and_preferences():
+    run, event, choices, _ = reconciliation()
+    run["workflow_version"] = 5
+    current = {"allowed_directions": {"strap_preload": ["decrease", "retain"]},
+               "preferred_directions": {"strap_preload": "decrease"}}
+    historical = {"allowed_directions": {"strap_preload": ["retain"]},
+                  "preferred_directions": {"strap_preload": "retain"}}
+    run["context"]["participant_prior"].update(current, private_note="secret-current")
+    run["retrieval"]["best_match"]["participant"].update(historical, private_note="secret-history")
+    differences = [{"field": "participant." + name, "current": current[name], "historical": historical[name]}
+                   for name in current]
+    stored = deepcopy(differences)
+    stored[0]["historical"]["private_note"] = "secret-unvalidated-difference"
+    run["retrieval"]["differences"].extend(stored)
+    for skill in ("formulation", "reconciliation"):
+        payload = skills().prepare_skill(skill, run, event, choices)
+        sent = json.loads(skills().skill_messages(skill, payload)[1]["content"])
+        assert sent["participant_prior"] == {"prior_migration": True, **current}
+        assert sent["case_match"]["recorded_context"]["participant_prior"] == historical
+        assert all(diff in sent["case_match"]["differences"] for diff in differences)
+        assert "secret-" not in json.dumps(sent)
+    run["workflow_version"] = 4
+    old = skills().prepare_skill("formulation", run, event, choices)
+    assert old["participant_prior"] == {"prior_migration": True}
+    assert "recorded_context" not in old["case_match"]
+    assert all(diff not in old["case_match"]["differences"] for diff in differences)
 
 
 def test_event_contract_with_absent_facial_observation_retains_explicit_null():
@@ -229,6 +329,25 @@ def test_v2_model_input_preserves_field_context_risk_and_the_scoped_frame_refere
     event["observations"]["FACE_PSPI"]["representative_frame"] = None
     assert outgoing()["observations"]["FACE_PSPI"]["representative_frame"] is None
     assert "secret-path" not in json.dumps(projected)
+
+
+def test_skill_receives_v3_face_quality_and_the_literal_span_for_an_unknown_value():
+    run, event, choices = inputs()
+    run["workflow_version"] = 5
+    event["schema_version"] = 3
+    event["reliability"]["facial_quality"] = .91
+    event["observations"]["FACE_PSPI"] = {"available": True, "quality": .91, "representative_frame": {
+        "media_slot": "face", "kind": "synthetic_schematic", "time_s": 2.5}}
+    # An extracted factor can remain unmapped in the controlled field vocabulary.
+    event["fields"]["contributing_factor"] = {"value": None, "evidence_ids": [], "context_refs": []}
+    event["observations"]["TXT_FACTOR"] = {"modality": "text", "field": "factor", "quote": "偏紧",
+                                          "start": 2, "end": 4}
+    event["raw_text"] += "偏紧"
+    message = skills().prepare_skill("formulation", run, event, choices)["event"]
+    assert message["reliability"]["facial_quality"] == .91
+    assert message["observations"]["FACE_PSPI"]["representative_frame"]["media_slot"] == "face"
+    assert message["observations"]["TXT_FACTOR"]["quote"] == "偏紧"
+    assert message["fields"]["contributing_factor"]["value"] is None
 
 
 @pytest.mark.parametrize("damage", ["stale", "untraced_constraint", "unrelated", "missing_added",

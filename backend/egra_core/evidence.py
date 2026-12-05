@@ -2,6 +2,9 @@
 from bisect import bisect_left
 from math import isfinite
 
+from .context import participant_design_issues
+from .report_semantics import TASK_PHRASES
+
 
 LABELS = ("none", "mild", "moderate", "severe")
 PHYSIOLOGY_CONFIDENCE_THRESHOLD = 0.60
@@ -15,9 +18,13 @@ TEXT_FIELDS = {
 EXPECTED_SEMANTICS = {
     "location": "medial knee contact",
     "sensation": "pressure",
-    "activity": "stair descent",
     "factor": "strap pressure",
 }
+
+
+def expected_event_semantics(task, legacy_policy):
+    activity = "stair descent" if legacy_policy else task
+    return {**EXPECTED_SEMANTICS, "activity": activity if isinstance(activity, str) and activity in TASK_PHRASES else None}
 
 
 def supports_task_negative(case, boundary, semantics, evidence):
@@ -31,7 +38,7 @@ def supports_task_negative(case, boundary, semantics, evidence):
     return (boundary.get("status") == "no_event" and boundary.get("reason_code") == "below_activation_threshold"
             and type(prototype.get("level")) is int and prototype["level"] == 0 and prototype.get("severity") == "none"
             and type(confidence) in (float, int) and PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1
-            and isinstance(task, str) and bool(task.strip()) and semantics.get("activity") in (None, task)
+            and isinstance(task, str) and task in TASK_PHRASES and semantics.get("activity") in (None, task)
             and semantics.get("sensation") is None
             and report.get("status") == "explicitly_denied" and bool(spans)
             and all(_literal_span(span, case["raw_text"], refs) for span in spans))
@@ -60,7 +67,7 @@ def empty_analysis():
         "physiology": {"severity": None, "level": None, "confidence": 0, "method": "unavailable",
                        "class_probabilities": {}},
         "facial": {"available": False, "pspi": None, "quality": None, "frame_url": None},
-        "semantics": dict.fromkeys((*EXPECTED_SEMANTICS, "spans")),
+        "semantics": dict.fromkeys((*EXPECTED_SEMANTICS, "activity", "spans")),
         "reliability": {"consistency": "undetermined", "risk": True, "reasons": []},
         "chart": {"times": [], "raw": [], "rms": [], "channel": "emg_medial"},
         "evidence": [],
@@ -171,30 +178,33 @@ def event_binding_issues(case, package):
     return issues
 
 
-def grounding_issues(case, package):
+def grounding_issues(case, package, *, legacy_policy=False):
     """Determine whether this event supports the scoped engineering rules."""
     issues = event_binding_issues(case, package)
-    for name, expected in EXPECTED_SEMANTICS.items():
+    for name, expected in expected_event_semantics(case.get("task"), legacy_policy).items():
         field = package["fields"][name if name != "factor" else "contributing_factor"]
-        if field["value"] != expected or not field["spans"]:
+        if expected is None or field["value"] != expected or not field["spans"]:
             issues.append(f"Missing or unsupported evidence binding: {name}.")
     level = package["physiology"].get("level")
     confidence = package["fields"]["severity"]["confidence"]
+    reliability = package["reliability"]
+    threshold = (reliability.get("physiology_confidence_threshold", PHYSIOLOGY_CONFIDENCE_THRESHOLD)
+                 if not legacy_policy else PHYSIOLOGY_CONFIDENCE_THRESHOLD)
     if (type(level) is not int or level == 0 or type(confidence) not in (float, int)
-            or not PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1):
+            or type(threshold) not in (float, int) or not 0 <= threshold <= 1
+            or not threshold <= confidence <= 1):
         issues.append("An evidence-linked positive sEMG severity is required.")
     if package["reported_side"] is not None and package["reported_side"] != case.get("side"):
         issues.append("The reported knee side conflicts with the declared wearing side.")
-    reliability = package["reliability"]
     if reliability.get("consistency") == "conflict":
         issues.append("Cross-modal conflict requires a review of the sEMG severity evidence.")
     elif reliability.get("paper_risk"):
         issues.append("Low-confidence severity requires additional evidence before validation.")
 
-    return issues + _context_issues(case, package)
+    return issues + _context_issues(case, package, check_individual_limits=not legacy_policy)
 
 
-def _context_issues(case, package):
+def _context_issues(case, package, *, check_individual_limits):
     issues = []
     for name, value in package["context"].items():
         if not isinstance(value, str) or not value.strip():
@@ -208,6 +218,8 @@ def _context_issues(case, package):
     participant, product = case.get("participant"), case.get("product")
     if not isinstance(participant, dict) or type(participant.get("prior_migration")) is not bool:
         issues.append("Missing required context fact: participant.prior_migration.")
+    elif check_individual_limits:
+        issues.extend(participant_design_issues(participant))
     if not isinstance(product, dict) or type(product.get("liner_adjustable")) is not bool:
         issues.append("Missing required context fact: product.liner_adjustable.")
         return issues

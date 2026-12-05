@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egra:event",
-  "title": "EGRA localized synthetic event evidence, versions 1 and 2",
+  "title": "EGRA localized synthetic event evidence, versions 1–3",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "case_id", "source_kind", "boundary", "fields", "raw_text", "observations", "reliability", "context"],
   "properties": {
-    "schema_version": {"enum": [1, 2]},
+    "schema_version": {"enum": [1, 2, 3]},
     "case_id": {"type": "string", "minLength": 1},
     "source_kind": {"const": "synthetic"},
     "boundary": {
@@ -52,6 +52,7 @@
         "risk": {"type": "boolean"},
         "reasons": {"type": "array", "items": {"type": "string"}},
         "paper_risk": {"type": "boolean"},
+        "facial_quality": {"type": ["number", "null"], "minimum": 0.8, "maximum": 1},
         "review_required": {"type": "boolean"},
         "physiology_confidence_threshold": {"$ref": "#/$defs/probability"}
       }
@@ -94,6 +95,34 @@
       "observations": {"properties": {"FACE_PSPI": {"if": {"type": "object"}, "then": {"required": ["representative_frame"]}}}}
     }
   },
+  "allOf": [{
+    "if": {"properties": {"schema_version": {"const": 3}}},
+    "then": {"properties": {
+      "reliability": {"required": ["facial_quality"]},
+      "observations": {"properties": {"FACE_PSPI": {"properties": {"representative_frame": {
+        "properties": {"media_slot": {"const": "face"}}}}}}},
+      "context": {"properties": {
+        "reported_side": {"properties": {"value": {"enum": ["left", "right", "ambiguous", null]}}},
+        "activity": {"if": {"properties": {"value": {"type": "string"}}}, "then": {
+          "properties": {"evidence_ids": {"contains": {"const": "EMG_WINDOW"}}}}}
+      }},
+      "fields": {"properties": {
+        "severity": {"properties": {"evidence_ids": {"const": ["EMG_SEVERITY"]}}},
+        "trigger_phase": {"if": {"properties": {"value": {"type": "string"}}},
+          "then": {"properties": {"context_refs": {"const": ["context.task", "boundary"]},
+                                  "evidence_ids": {"contains": {"const": "EMG_WINDOW"}}}},
+          "else": {"properties": {"context_refs": {"const": []}}}},
+        "contributing_factor": {"if": {"properties": {"value": {"type": "string"}}},
+          "then": {"properties": {"context_refs": {"const": ["context.configuration"]}}},
+          "else": {"properties": {"context_refs": {"const": []}}}}
+      }}
+    }},
+    "else": {"properties": {
+      "reliability": {"not": {"required": ["facial_quality"]}},
+      "observations": {"properties": {"FACE_PSPI": {"properties": {"representative_frame": {
+        "properties": {"media_slot": {"const": "frame"}}}}}}}
+    }}
+  }],
   "$defs": {
     "time": {"type": "number", "minimum": 0},
     "probability": {"type": "number", "minimum": 0, "maximum": 1},
@@ -167,7 +196,7 @@
         "time_s": {"type": ["number", "null"], "minimum": 0},
         "method": {"type": "string"},
         "representative_frame": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": false,
-          "required": ["media_slot", "kind", "time_s"], "properties": {"media_slot": {"const": "frame"},
+          "required": ["media_slot", "kind", "time_s"], "properties": {"media_slot": {"enum": ["frame", "face"]},
           "kind": {"const": "synthetic_schematic"}, "time_s": {"$ref": "#/$defs/time"}}}]}
       },
       "if": {"properties": {"available": {"const": false}}},

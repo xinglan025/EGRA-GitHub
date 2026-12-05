@@ -69,7 +69,15 @@ async function check(directory) {
 
     async function checkRiskAndReview(run, consistency, evidenceReview, runReview) {
       const event = run.evidence_contract;
-      assert.equal(event.schema_version, 2);
+      assert.equal(event.schema_version, 3);
+      const face = event.observations.FACE_PSPI;
+      assert.equal(event.reliability.facial_quality, face?.quality ?? null);
+      if (face?.representative_frame) {
+        const slot = face.representative_frame.media_slot;
+        const response = await page.request.get(url + '/api/runs/' + run.run_id + '/media/' + slot);
+        assert.equal(response.status(), 200);
+        assert.match(response.headers()['content-type'], /^image\//);
+      }
       assert.equal(event.reliability.consistency, consistency);
       assert.equal(event.reliability.risk, false);
       assert.equal(event.reliability.review_required, evidenceReview);
@@ -125,7 +133,7 @@ async function check(directory) {
           assert.equal(summary.includes('data:image/png;base64,'), Boolean(stored.analysis.facial.frame_url));
           assert.ok(summary.includes(review === 'confirm' ? '<dd>Confirmed' : '<dd>Rejected'));
           if (stored.review_required) assert.ok(summary.includes('Run review</dt><dd>Review required'));
-          if (stored.evidence_contract?.schema_version === 2 && stored.evidence_contract.reliability.risk === false)
+          if ([2,3].includes(stored.evidence_contract?.schema_version) && stored.evidence_contract.reliability.risk === false)
             assert.ok(summary.includes('Evidence risk</dt><dd>No additional risk flag'));
         }
       }

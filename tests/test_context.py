@@ -69,6 +69,49 @@ def test_retrieval_keeps_equal_score_order_stable():
     assert [match["id"] for match in result["matches"]] == ["a", "b"]
 
 
+def test_new_hard_limits_are_recorded_even_when_the_historical_case_had_no_limits():
+    extra = {"allowed_directions": {"strap_preload": ["increase", "retain"]}}
+    entry = {**CURRENT_CASE, "participant": {**CURRENT_CASE["participant"], **extra}}
+    earlier = confirmed("unrestricted")
+    result = retrieve_cases(entry, CURRENT_SEMANTICS, [earlier])
+    assert result["differences"] == [{"field": "participant.allowed_directions",
+                                       "historical": {}, "current": extra["allowed_directions"]}]
+
+
+@pytest.mark.parametrize("extra", [
+    {"allowed_directions": {"strap_preload": "decrease"}},
+    {"preferred_directions": {"strap_preload": "unrecognized"}},
+    {"allowed_directions": {"unknown_parameter": []}},
+    {"allowed_directions": None},
+])
+def test_unsupported_individual_directions_require_review(extra):
+    from egra_core.context import participant_design_issues, participant_design_prior
+
+    prior = {**CURRENT_CASE["participant"], **extra}
+    assert participant_design_issues(prior)
+    assert participant_design_prior(prior) == CURRENT_CASE["participant"]
+
+
+def test_retrieval_uses_measured_severity_and_individual_context():
+    from egra_core.context import matching_semantics
+
+    analysis = {"semantics": CURRENT_SEMANTICS.copy(), "physiology": {"severity": "moderate"}}
+    legacy = {"analysis": analysis}
+    measured = {**legacy, "evidence_contract": {"fields": {"severity": {"value": "moderate"}}}}
+    current = matching_semantics(measured)
+    assert current == matching_semantics(legacy)
+    assert current["severity"] == "moderate" and "severity" not in analysis["semantics"]
+    result = retrieve_cases(CURRENT_CASE, current, [
+        confirmed("a-other-intensity", semantics={**current, "severity": "mild"}),
+        confirmed("b-other-prior", semantics=current, participant={"prior_migration": False}),
+        confirmed("z-same-prior", semantics=current),
+    ])
+    assert [row["id"] for row in result["matches"]] == ["z-same-prior", "b-other-prior", "a-other-intensity"]
+    assert result["matches"][2]["differences"] == [
+        {"field": "event.severity", "current": "moderate", "historical": "mild"}
+    ]
+
+
 def test_retrieval_prefers_matching_task_at_the_same_semantic_score():
     result = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [
         confirmed("a", task="stair descent"), confirmed("z"),

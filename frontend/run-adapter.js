@@ -62,8 +62,11 @@
     return states;
   }
 
+  function sameAction(a,b) {
+    return a && b && ['module','parameter','direction'].every(key=>a[key]===b[key]);
+  }
+
   function draftSource(requirement, drafts) {
-    const sameAction=(a,b)=>a && b && ['module','parameter','direction'].every(key=>a[key]===b[key]);
     let previous=null, previousVersion=null, label='Not recorded', detail='';
     for(const draft of drafts) {
       const current=Array.isArray(draft?.requirements) && draft.requirements.find(item=>item?.id===requirement.id);
@@ -174,11 +177,21 @@
     let valid = certified && allDrawable;
     if (!hasVerdict && allDrawable) {
       // Offline snapshots have no server verdict. Only the recorded, supported rule set can certify them.
-      const migration = entry.participant?.prior_migration;
-      const expected = migration ? specs : specs.slice(0, 2);
-      valid = typeof migration === 'boolean' && expected.length === candidates.length
-        && expected.every(spec => candidates.some(row => row.id === spec.id))
-        && (migration || run.solver.model.liner_retention === 0)
+      let matchesDraft;
+      if (run.workflow_version === 5) {
+        const final = drafts.at(-1);
+        const step = run.validation_steps?.at(-1);
+        matchesDraft = step?.status === 'VALID' && step.solver_status === 'sat' && final?.version === step.draft_version
+          && Array.isArray(final?.requirements) && final.requirements.length === requirements.length
+          && requirements.every(item => final.requirements.some(other => other.id === item.id && sameAction(other,item)));
+      } else {
+        const migration = entry.participant?.prior_migration;
+        const expected = migration ? specs : specs.slice(0, 2);
+        matchesDraft = typeof migration === 'boolean' && expected.length === candidates.length
+          && expected.every(spec => candidates.some(row => row.id === spec.id));
+      }
+      valid = matchesDraft && specs.every(spec => run.solver.model[spec.key] ===
+          (candidates.some(row => row.id === spec.id) ? spec.delta : 0))
         && phaseRail.stages[3]?.status === 'completed' && constraints.size === trace.length
         && check(['H_FIXED_LINER','D5_NO_UNNEEDED_CHANGE']) === 'pass'
         && trace.every(item => item?.satisfied === true);
@@ -196,7 +209,7 @@
     else if (matches.length) matchStatus = `${matches.length} matched`;
     else if (Array.isArray(run?.retrieval?.matches)) matchStatus = 'Unmatched';
     let riskLabel = 'Not loaded';
-    if (run?.workflow_version === 4 || run?.evidence_contract?.schema_version === 2) {
+    if ([4,5].includes(run?.workflow_version) || [2,3].includes(run?.evidence_contract?.schema_version)) {
       const risk = run.evidence_contract?.reliability?.risk;
       riskLabel = risk === true ? 'Flagged' : risk === false ? 'Not flagged' : 'Not assessed';
     }
@@ -207,8 +220,9 @@
     const selectedRequirements = valid ? candidates.map(row => {
       const spec = specs.find(item => item.id === row.id);
       const record = requirements.find(item => item.id === spec.backendId);
-      return {...spec, record, evidenceIds: record.evidence_ids, draftOrigin:row.draftOrigin, provenance:row.provenance};
+      return {...spec, goal:record.design_goal || spec.goal, record, evidenceIds: record.evidence_ids, draftOrigin:row.draftOrigin, provenance:row.provenance};
     }) : [];
+    const primary = selectedRequirements[0];
     const model = {
       actualStatus,valid,phaseRail,hasReconciledDraft:drafts.some(draft=>draft?.kind==='reconciled'),
       session:{id:entry.case_id || run?.case_id || 'Unavailable',task:`${entry.task || 'Recorded movement'} · ${entry.side || 'unknown'} knee · ${entry.configuration || 'unknown'}`},
@@ -224,7 +238,11 @@
       ],
       productGraph,constraintGates:gates,candidates,
       requirements:selectedRequirements,
-      validatedRequirement:valid ? {module:'Medial Strap',parameter:'Preload',direction:'Decrease',goal:specs[0].goal,preservation:'Brace retention',evidenceIds:selectedRequirements[0].evidenceIds,trace:'Complete',details:[run.solver.message,'Z3 validates the finite design deltas in this run.']} : {trace:run ? actualStatus : 'Pending',details:[actualStatus === 'UNVERIFIED' ? 'The saved result lacks a consistent validation record.' : run?.solver?.message || 'Run the analysis to view its result.','No validated adjustment is available.']}
+      validatedRequirement:primary ? {
+        module:primary.module, parameter:primary.parameter, direction:primary.direction, goal:primary.goal,
+        preservation:selectedRequirements.some(item => item.id === 'liner') ? 'Brace retention' : undefined,
+        evidenceIds:primary.evidenceIds, trace:'Complete', details:[run.solver.message,primary.record.reason].filter(Boolean)
+      } : {trace:run ? actualStatus : 'Pending',details:[actualStatus === 'UNVERIFIED' ? 'The saved result lacks a consistent validation record.' : run?.solver?.message || 'Run the analysis to view its result.','No validated adjustment is available.']}
     };
     const chart = analysis.chart;
     const data = chart ? {series:{time:chart.times,signal:chart.raw,rms:chart.rms},peakWindow:analysis.boundary} : null;

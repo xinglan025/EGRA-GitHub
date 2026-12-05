@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 import re
 
-from .context import product_boundary
-from .evidence import EXPECTED_SEMANTICS, build_event_package, grounding_issues
+from .context import DIRECTIONS, product_boundary
+from .evidence import build_event_package, expected_event_semantics, grounding_issues
 from .evidence_contract import build_evidence_contract
 from .report_semantics import extract_report
 
@@ -32,7 +32,6 @@ LINER = Rule("REQ-LINER", "liner", "liner_retention", 1, "D4_RETENTION_COMPENSAT
              "With a migration prior and reduced strap preload, increase liner retention to preserve stability.")
 RULES = (STRAP, CUSHION, LINER)
 BY_ID = {rule.requirement_id: rule for rule in RULES}
-DIRECTIONS = {-1: "decrease", 0: "retain", 1: "increase"}
 DELTAS = {label: delta for delta, label in DIRECTIONS.items()}
 RULE_FIELDS = {
     STRAP.requirement_id: ("location", "sensation", "contributing_factor"),
@@ -64,7 +63,7 @@ def _requirement(rule, case, package, *, adapted_from=None):
     return result
 
 
-def formulate(case, package, retrieval, *, boundary=None):
+def formulate(case, package, retrieval, *, boundary=None, use_individual_limits=True):
     """Form the initial C2 catalogue within the installed contact region and adjustment domain."""
     if boundary is None:
         boundary = product_boundary(case, {"location": package["fields"]["location"]["value"]})
@@ -74,12 +73,16 @@ def formulate(case, package, retrieval, *, boundary=None):
     changes = []
     requirements = []
     exclusions = {}
+    limits = case.get("participant", {}).get("allowed_directions", {}) if use_individual_limits else {}
     for rule in (STRAP, CUSHION):
         module = boundary["modules"][rule.module]
         if (rule.module not in boundary["relevant_modules"] or not module["installed"]
                 or not module["adjustable"] or module["parameter"] != rule.parameter
                 or DIRECTIONS[rule.delta] not in module["directions"]):
             exclusions[rule.requirement_id] = "The current product boundary does not offer this adjustment."
+            continue
+        if rule.parameter in limits and DIRECTIONS[rule.delta] not in limits[rule.parameter]:
+            exclusions[rule.requirement_id] = "The participant's allowed directions exclude this adjustment."
             continue
         previous = history.get(rule.requirement_id)
         adapted = None
@@ -146,11 +149,17 @@ def _complete_validation_trace(run, version):
         return False
     required = {"H_DOMAIN", "E_CONTACT", "E_MIGRATION", "E_ADJUSTABLE",
                 "D3_STABILIZATION", "H_FIXED_LINER", "D5_NO_UNNEEDED_CHANGE"}
-    required.update(rule.rule_id for rule in RULES)
+    if version >= 5:
+        required.add(LINER.rule_id)
+        required.update(item["rule_id"] for item in run["drafts"][0]["requirements"])
+    else:
+        required.update(rule.rule_id for rule in RULES)
     if version >= 2:
         required.update(f"DRAFT_{rule.parameter.upper()}" for rule in RULES)
         last = run["validation_steps"][-1]
         if last["status"] != "VALID" or last["solver_status"] != "sat" or last["constraints"] != trace:
+            return False
+        if version >= 5 and (last["next_action"] != "finalize" or last["conflicts"] or last["reason"] != solver["message"]):
             return False
         drafts = run["drafts"]
         if not drafts or last["draft_version"] != len(drafts) or drafts[-1]["version"] != last["draft_version"]:
@@ -172,14 +181,22 @@ def _confirmed_adjustments_match(run, package, version):
                          or run["event_package"] != package):
         return False
     if version >= 3 and run["evidence_contract"] != build_evidence_contract(
-            case, analysis, package, schema_version=1 if version == 3 else 2):
+            case, analysis, package, schema_version={3: 1, 4: 2, 5: 3}[version]):
         return False
     if version >= 4 and run["review_required"] is not run["evidence_contract"]["reliability"]["review_required"]:
         return False
     if version >= 3 and run["context"] != {"participant_prior": case["participant"],
                                            "case_match": run["retrieval"], "product_boundary": boundary}:
         return False
-    expected = RULES if case["participant"]["prior_migration"] else (STRAP, CUSHION)
+    if version >= 5:
+        selected = {item["id"] for item in run["drafts"][0]["requirements"]}
+        if not selected or not selected <= {STRAP.requirement_id, CUSHION.requirement_id}:
+            return False
+        if STRAP.requirement_id in selected and case["participant"]["prior_migration"]:
+            selected.add(LINER.requirement_id)
+        expected = [rule for rule in RULES if rule.requirement_id in selected]
+    else:
+        expected = RULES if case["participant"]["prior_migration"] else (STRAP, CUSHION)
     model = run["solver"]["model"]
     deltas = {rule.parameter: rule.delta if rule in expected else 0 for rule in RULES}
     if model != deltas or any(type(value) is not int for value in model.values()):
@@ -188,6 +205,11 @@ def _confirmed_adjustments_match(run, package, version):
     by_id = {item["id"]: item for item in requirements}
     if len(by_id) != len(requirements) or set(by_id) != {rule.requirement_id for rule in expected}:
         return False
+    if version >= 5:
+        from .constraints import BraceConstraints
+        validator = BraceConstraints(case, boundary, requirements)
+        if not validator.verifies_assignment(model, run["constraints"], include_draft=True):
+            return False
     # The original serializer attached the union of relevant evidence and had no design_goal field.
     return (all(boundary["modules"][rule.module]["adjustable"] and by_id[rule.requirement_id]["status"] == "validated"
                 for rule in expected)
@@ -250,10 +272,21 @@ def _replay_skill(run, skill, candidates, calls, hashes):
     return apply_skill(skill, payload, calls[-1]["response"], candidates)
 
 
-def _matching_optimum(run):
+def _matching_optimum(run, previous_draft):
     optimum = run["reconciliation"]
     if optimum["status"] != "sat" or optimum["unsat_core"] or optimum["model"] != run["solver"]["model"]:
         return False
+
+    if run["workflow_version"] >= 5:
+        from .constraints import BraceConstraints, soft_targets
+        draft = {item["parameter"]: DELTAS[item["direction"]] for item in previous_draft}
+        priorities = soft_targets(draft, run["case"]["participant"])
+        for target in priorities:
+            target["satisfied"] = optimum["model"][target["parameter"]] == target["target"]
+        if optimum["objective"] != {"ordering": "lexicographic", "priorities": priorities}:
+            return False
+        previous = BraceConstraints(run["case"], run["context"]["product_boundary"], previous_draft)
+        return previous.verifies_assignment(optimum["model"], optimum["trace"], include_draft=False)
 
     def rules(trace):
         return {item["id"]: (item["kind"], item["expression"]) for item in trace}
@@ -270,24 +303,41 @@ def _draft_checkpoints(run):
     pipeline = WORKFLOW["pipeline"]
     expected_stages = list(pipeline)
     conflicts = {}
+    plans = []
     for step in run["validation_steps"][:-1]:
         if step["status"] == "RECOVER" and step["draft_version"] is None:
+            if run["workflow_version"] >= 5:
+                plan = step["recovery_plan"]
+                available = WORKFLOW["recovery_actions"][plan["checkpoint"]][plan["category"]]
+                if (plan["action"] != step["next_action"] or plan["action"] not in available
+                        or plan["source"] not in ("workflow_memory", "built_in")):
+                    raise ValueError("The recovery checkpoint must name the applicable action that was executed.")
+                plans.append(plan)
             expected_stages.extend(["recover", *pipeline[pipeline.index("localize"):]])
         elif step["status"] == "RECONCILE" and step["solver_status"] == "unsat" and step["conflicts"]:
             if not set(step["conflicts"]) <= {item["id"] for item in step["constraints"]}:
                 raise ValueError("Draft conflicts must refer to tested constraints.")
+            if run["workflow_version"] >= 5 and (step["next_action"] != "reconcile" or
+                    set(step["conflicts"]) != {row["id"] for row in step["constraints"] if row["satisfied"] is False}):
+                raise ValueError("The reconciliation checkpoint must identify the solver conflict and action.")
             conflicts[step["draft_version"]] = step
             expected_stages.extend(["reconcile", "validate"])
         else:
             raise ValueError("Unexpected pre-final validation.")
     stages = run["stages"]
+    if run["workflow_version"] >= 5:
+        attempts = [{key: attempt[key] for key in ("checkpoint", "category", "action", "source")}
+                    for attempt in run["recovery_attempts"]]
+        if attempts != plans:
+            raise ValueError("Executed recovery attempts differ from their validated plans.")
     if ([s["name"] for s in stages] != [*expected_stages, "persist"]
             or len(run["drafts"]) != len(conflicts) + 1 or bool(conflicts) != bool(run["reconciliation"])):
         raise ValueError("Stages are inconsistent with the draft checkpoints.")
     last_status = {s["name"]: s["status"] for s in stages}
     if any(status != "completed" for status in last_status.values()):
         raise ValueError("The last attempt at each necessary stage must have completed.")
-    counts = {"agent_steps": sum(s["name"] in ("formulate", "validate", "reconcile", "recover") for s in stages),
+    counts = {"agent_steps": sum(s["name"] in ("formulate", "validate", "reconcile", "recover")
+                                 and (run["workflow_version"] < 5 or s["status"] != "skipped") for s in stages),
               "reconciliation_cycles": expected_stages.count("reconcile"),
               "recovery_cycles": expected_stages.count("recover") + sum(
                   call["outcome"] == "invalid_output" for call in execution["skill_calls"]),
@@ -310,14 +360,15 @@ def _v3_drafts_match(run, package):
                                                                  "formulation.md", "reconciliation.md")):
         return False
     conflicts = _draft_checkpoints(run)
-    candidates, formulation = formulate(run["case"], package, run["retrieval"], boundary=run["context"]["product_boundary"])
+    candidates, formulation = formulate(run["case"], package, run["retrieval"], boundary=run["context"]["product_boundary"],
+                                        use_individual_limits=run["workflow_version"] >= 5)
     for index, (draft, attempts) in enumerate(zip(drafts, calls)):
         skill = "reconciliation" if index else "formulation"
         if draft["kind"] != ("reconciled" if index else "initial") or draft["version"] != index + 1:
             return False
         checkpoint = run
         if index:
-            if not _matching_optimum(run):
+            if not _matching_optimum(run, drafts[index - 1]["requirements"]):
                 return False
             candidates = rebuild_draft(run["case"], package, drafts[index - 1]["requirements"],
                                        run["reconciliation"]["model"])
@@ -335,7 +386,7 @@ def is_confirmable_snapshot(run):
     """Check the stored decision and its supporting evidence before adding retrieval memory."""
     try:
         version = run.get("workflow_version", 1)
-        if type(version) is not int or version not in (1, 2, 3, 4) or run["status"] != "VALID":
+        if type(version) is not int or version not in (1, 2, 3, 4, 5) or run["status"] != "VALID":
             return False
         if version < 3 and ("evidence_contract" in run or "skill_calls" in (run.get("execution") or {})):
             return False
@@ -344,12 +395,14 @@ def is_confirmable_snapshot(run):
             return False
         # Older snapshots predate temporal scope and may link genuine literals
         # from a historical or resolved complaint.
-        current_report, _ = extract_report(case["raw_text"], case["side"])
-        if (any(current_report[field] != value for field, value in EXPECTED_SEMANTICS.items())
+        current_report, _ = extract_report(case["raw_text"], case["side"], legacy_activity=version < 5)
+        expected = expected_event_semantics(case.get("task"), legacy_policy=version < 5)
+        if (any(value is None or current_report[field] != value for field, value in expected.items())
                 or current_report["reported_side"] not in (None, case["side"])):
             return False
         package = build_event_package(case, analysis)
-        return (not grounding_issues(case, package) and _complete_validation_trace(run, version)
+        return (not grounding_issues(case, package, legacy_policy=version < 5)
+                and _complete_validation_trace(run, version)
                 and _confirmed_adjustments_match(run, package, version)
                 and (version < 3 or _v3_drafts_match(run, package)))
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):

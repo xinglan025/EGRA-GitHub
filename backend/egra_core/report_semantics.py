@@ -2,10 +2,18 @@
 import re
 
 
+TASK_PHRASES = {
+    "stair descent": ("下楼梯", "下楼", "下台阶"),
+    "stair ascent": ("上楼梯", "上楼", "上台阶"),
+    "level walking": ("平地行走", "平地步行", "平地走路", "平地上行走", "平地上步行", "平路行走", "平路步行", "平地走"),
+    "sit-to-stand": ("从坐位起立", "从坐位站起", "从坐姿站起", "从坐姿起立", "由坐位起立", "由坐位站起",
+                     "从椅子上站起", "从椅子上起身", "坐站转换", "从坐到站", "由坐到站", "坐到站"),
+}
+
 LEXICON = (
     ("location", "medial knee contact", ("内侧接触处", "膝内侧", "内侧接触")),
     ("sensation", "pressure", ("压迫", "勒痛", "压痛")),
-    ("activity", "stair descent", ("下楼梯", "下楼", "下台阶")),
+    *(("activity", task, phrases) for task, phrases in TASK_PHRASES.items()),
     ("factor", "strap pressure", ("绑带勒得太紧", "绑带过紧", "绑带勒紧", "绑带太紧", "绑带压迫",
                                   "束带勒得太紧", "束带过紧", "束带勒紧", "束带太紧", "束带压迫")),
     ("trigger_phase", "weight bearing", ("承重", "负重")),
@@ -32,7 +40,7 @@ ASYMPTOMATIC_SIDE = re.compile(
 
 # A task negative has a closed grammar. Unexplained text (including an
 # unsupported second symptom) must never turn absence of a match into a denial.
-TASK = r"(?:下楼梯|下楼|下台阶)(?:过程中|期间|时)?"
+TASK = "(?:" + "|".join(re.escape(phrase) for phrases in TASK_PHRASES.values() for phrase in phrases) + ")(?:过程中|期间|时)?"
 BODY = r"(?:(?P<side>左|右|双|两)(?:侧)?)?膝(?:关节|盖)?(?:内侧(?:接触处)?)?"
 SYMPTOM = r"(?:不适|疼痛|疼|痛|压迫感?|压痛|勒痛|麻木)"
 DENIAL = re.compile(
@@ -123,18 +131,27 @@ def _matches(field, phrases, clauses):
     return affirmed if field == "reported_side" or len(affirmed) == len(matches) else []
 
 
-def extract_report(text, side):
+def extract_report(text, side, *, legacy_activity=False):
     clauses, current_start, observation_start = _current_clauses(text)
+    # Several current tasks leave the measured event's activity unresolved.
+    # Historical snapshots used only the stair-descent vocabulary.
+    ambiguous_task = not legacy_activity and sum(
+        any(phrase in clause for phrase in phrases for _, clause in clauses)
+        for phrases in TASK_PHRASES.values()
+    ) > 1
     # A new description of the current state supersedes prior symptom claims.
     # Earlier activity and location can still describe the same task.
     current_observations = [clause for clause in clauses if clause[0] >= observation_start]
     result = {field: None for field, _, _ in LEXICON}
-    result["discomfort_report"] = _discomfort_report(text, side, current_start)
+    result["discomfort_report"] = ({"status": "undetermined", "spans": []} if ambiguous_task
+                                   else _discomfort_report(text, side, current_start))
     result["spans"] = []
     evidence = [{"id": span["evidence_id"], "modality": "text", "description": "Explicit current symptom denial",
                  "value": {"normalized": "explicitly_denied", "span": span}}
                 for span in result["discomfort_report"]["spans"]]
     for field, value, phrases in LEXICON:
+        if field == "activity" and (ambiguous_task or (legacy_activity and value != "stair descent")):
+            continue
         source = current_observations if field in {"sensation", "factor"} else clauses
         matches = _matches(field, phrases, source)
         if not matches:

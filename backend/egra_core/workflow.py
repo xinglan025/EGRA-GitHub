@@ -9,7 +9,7 @@ from langgraph.graph import END, START, StateGraph
 
 from .agent_runtime import WORKFLOW, asset_hashes, run_skill
 from .constraints import BraceConstraints
-from .context import product_boundary, retrieve_cases
+from .context import matching_semantics, product_boundary, retrieve_cases
 from .evidence import build_event_package, empty_analysis, grounding_issues, supports_task_negative
 from .evidence_contract import EvidenceContractError, build_evidence_contract
 from .requirements import draft_issues, formulate, rebuild_draft
@@ -77,7 +77,7 @@ class Workflow:
                 "model": self.provider.model if self.provider else None,
                 "asset_sha256": self.asset_hashes.copy(),
             },
-            "workflow_version": 4,
+            "workflow_version": 5,
         }
         result = self.graph.invoke({"run": run}, config={"recursion_limit": 50})["run"]
         self.storage.save_run(result)
@@ -89,9 +89,9 @@ class Workflow:
         def execute(state):
             run = state["run"]
             started = perf_counter()
-            if name in AGENT_STAGES:
-                run["execution"]["agent_steps"] += 1
             status, message = handler(run)
+            if name in AGENT_STAGES and status != "skipped":
+                run["execution"]["agent_steps"] += 1
             run["stages"].append({
                 "name": name, "label": label, "status": status, "message": message,
                 "elapsed_ms": round((perf_counter() - started) * 1000, 3),
@@ -117,7 +117,7 @@ class Workflow:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             # Only explicitly transient I/O failures are safe to retry automatically.
             if isinstance(exc, (InterruptedError, BlockingIOError, TimeoutError)):
-                run["recovery_action"] = RETRY_SENSING
+                run["recovery_failure"] = {"checkpoint": "localize", "category": "transient_io"}
             message = f"Evidence analysis failed: {type(exc).__name__}: {exc}"
             run["recovery_reasons"].append(message)
             run["analysis"]["reliability"]["reasons"] = [message]
@@ -154,7 +154,7 @@ class Workflow:
     def _retrieve(self, run):
         if run["recovery_reasons"] or run["status"] == "NO_DISCOMFORT":
             return "skipped", "Case matching requires a grounded event."
-        case, semantics = run["case"], run["analysis"]["semantics"]
+        case, semantics = run["case"], matching_semantics(run)
         retrieval = retrieve_cases(case, semantics, self.storage.confirmed_memory())
         run["retrieval"] = retrieval
         run["context"] = {
@@ -170,7 +170,7 @@ class Workflow:
                                               boundary=run["context"]["product_boundary"])
         run["formulation"] = formulation
         if not requirements:
-            reason = "The installed modules offer no eligible contact adjustment for this event."
+            reason = "No contact adjustment meets the current product boundary and participant restrictions."
             run["handoff_reason"] = "no_feasible_candidate"
             run["recovery_reasons"].append(reason)
             return "warning", reason
@@ -198,6 +198,14 @@ class Workflow:
         if run["recovery_reasons"]:
             if run.get("handoff_reason"):
                 return self._record_validation(run, "UNRESOLVED", "; ".join(run["recovery_reasons"]))
+            if failure := run.get("recovery_failure"):
+                actions = WORKFLOW["recovery_actions"].get(failure["checkpoint"], {}).get(failure["category"], ())
+                allowed = [action for action in actions if action == RETRY_SENSING]
+                if allowed:
+                    known = self.storage.recovery_strategies()
+                    learned = next((action for action in allowed if action in known), None)
+                    run["recovery_plan"] = {**failure, "action": learned or allowed[0],
+                                            "source": "workflow_memory" if learned else "built_in"}
             return self._record_validation(run, "RECOVER", "; ".join(run["recovery_reasons"]))
         if run.get("reconciliation_failed"):
             return self._record_validation(run, "UNRESOLVED", run["solver"]["message"])
@@ -223,13 +231,15 @@ class Workflow:
         run["status"] = status
         next_action = {
             "VALID": "finalize", "RECONCILE": "reconcile", "UNRESOLVED": "expert_handoff",
-            "RECOVER": run.get("recovery_action", "expert_handoff"),
+            "RECOVER": run.get("recovery_plan", {}).get("action", "expert_handoff"),
         }[status]
         run["validation_steps"].append({
             "status": status, "draft_version": len(run["drafts"]) or None,
             "reason": reason, "next_action": next_action, "conflicts": run["solver"].get("unsat_core", []),
             "solver_status": run["solver"]["status"], "constraints": run["solver"].get("trace", []),
         })
+        if status == "RECOVER" and "recovery_plan" in run:
+            run["validation_steps"][-1]["recovery_plan"] = run["recovery_plan"].copy()
         return "completed" if status == "VALID" else "warning", reason
 
     @staticmethod
@@ -241,7 +251,7 @@ class Workflow:
         budget = run["execution"]
         target = WORKFLOW["on_validation"][run["status"]]
         reconcile = target == "reconcile"
-        retry = target == "recover" and run.get("recovery_action") == RETRY_SENSING
+        retry = target == "recover" and run.get("recovery_plan", {}).get("action") == RETRY_SENSING
         if not (reconcile or retry):
             return "persist"
         required_steps = 2 if reconcile else 3
@@ -280,9 +290,8 @@ class Workflow:
         return "completed", "Reconstructed draft from the Z3 optimum; awaiting shared revalidation."
 
     def _recover(self, run):
-        action = run.pop("recovery_action")
-        known = action in self.storage.recovery_strategies()
-        attempt = {"action": action, "source": "workflow_memory" if known else "built_in"}
+        attempt = run.pop("recovery_plan")
+        run.pop("recovery_failure")
         if run["case"]["input_sha256"]:
             attempt["input_sha256"] = run["case"]["input_sha256"]
         run["recovery_attempts"].append(attempt)
@@ -311,8 +320,11 @@ class Workflow:
                 "evidence_contract": run["evidence_contract"],
                 "reasons": run["recovery_reasons"] or [run["validation_steps"][-1]["reason"]],
                 "conflicts": run["solver"].get("unsat_core", []),
+                "conflict_sources": [deepcopy(row) for row in run["constraints"]
+                                     if row["id"] in run["solver"].get("unsat_core", ())],
             }
-        run.pop("recovery_action", None)
+        run.pop("recovery_failure", None)
+        run.pop("recovery_plan", None)
         run.pop("reconciliation_failed", None)
         return "completed", "Prepared complete run with decision trace for one atomic SQLite commit."
 
