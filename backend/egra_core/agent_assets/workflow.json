@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "pipeline": ["ingest", "localize", "ground", "retrieve", "formulate", "validate"],
+  "node_skills": {"formulate": "formulation", "reconcile": "reconciliation"},
+  "on_validation": {
+    "VALID": "persist",
+    "RECONCILE": "reconcile",
+    "RECOVER": "recover",
+    "UNRESOLVED": "persist",
+    "NO_DISCOMFORT": "persist"
+  },
+  "resume_at": {"reconcile": "validate", "recover": "localize"},
+  "limits": {"agent_steps": 12, "llm_calls": 5, "reconciliation_cycles": 2, "recovery_cycles": 2}
+}

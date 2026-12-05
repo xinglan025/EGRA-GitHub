@@ -9,6 +9,31 @@ const { adaptRun, derivePhaseRail } = require('../frontend/run-adapter.js');
 const { deriveViewModel, partPresentation } = require('../frontend/app.js');
 const { createTransport } = require('../frontend/live-workflow.js');
 const savedRun = require('./fixtures/valid-run.cjs')();
+const {deriveCheckRows}=require('../frontend/solver-visuals.js');
+
+test('the draft that introduced the current action is independent of its evidence origin', () => {
+  const run=structuredClone(savedRun);
+  const [strap,cushion,liner]=run.requirements;
+  for(const item of run.requirements)item.reconciliation_basis={source_draft_version:1,change:item===cushion?'preserved':'added'};
+  run.drafts=[{version:1,kind:'initial',requirements:[{...cushion,reconciliation_basis:undefined}]},
+             {version:2,kind:'reconciled',requirements:run.requirements}];
+  const model=adaptRun(run).model;
+  const rows=deriveCheckRows(model.candidates,model.constraintGates);
+  assert.deepEqual(rows.map(row=>row.grounding),['Reconciliation','Initial Draft','Reconciliation']);
+  assert.match(model.requirements[0].provenance,/Reconciliation v2 · added.*Evidence origin: direct/);
+  assert.match(model.requirements[1].provenance,/Initial Draft v1.*preserved in v2/);
+  assert.equal(model.productGraph.nodes.find(node=>node.id==='preload').provenance,model.requirements[0].provenance);
+  assert.equal(model.productGraph.edges.find(edge=>edge.target==='preload').pathType,'reconciled');
+  assert.equal(model.productGraph.edges.find(edge=>edge.source==='compression' && edge.target==='strap').pathType,'direct');
+  assert.equal(strap.origin,'direct'); assert.equal(liner.origin,'reconciled');
+  run.drafts[0].requirements.push({...strap,direction:'increase'});
+  strap.reconciliation_basis.change='revised';
+  assert.match(adaptRun(run).model.requirements[0].provenance,/Reconciliation v2 · revised/);
+  delete run.drafts;
+  const legacy=adaptRun(run).model;
+  assert.equal(legacy.valid,true);
+  assert.ok(deriveCheckRows(legacy.candidates,legacy.constraintGates).every(row=>row.grounding==='Not recorded' && row.outcome==='Selected'));
+});
 
 test('Trigger phase uses the recorded phase and keeps an unspecified phase separate from the task', () => {
   const run = structuredClone(savedRun);
@@ -95,6 +120,16 @@ test('A required run review and skipped retrieval retain their recorded statuses
   assert.equal(model.contextModules.find(item => item.id === 'memory').status, 'Skipped');
 });
 
+test('A qualified event may require review while its Equation 9 risk flag is clear', () => {
+  const run = structuredClone(savedRun);
+  run.workflow_version = 4;
+  run.review_required = true;
+  run.analysis.reliability.risk = true;
+  run.evidence_contract = {schema_version:2,reliability:{risk:false,review_required:true}};
+  const {model} = adaptRun(run);
+  assert.equal(model.event.reliability.find(item => item.id === 'risk').label, 'Not flagged');
+});
+
 test('A conflicting reported side stays attached to the evidence and unavailable PSPI has no numeric value', () => {
   const run = structuredClone(savedRun);
   run.status = 'RECOVER';
@@ -176,7 +211,7 @@ with TemporaryDirectory() as tmp, TestClient(create_app(Path(tmp) / "datasets", 
     print(json.dumps(results, ensure_ascii=True))
 `;
   const output = execFileSync(python, ['-c', script], {
-    cwd: project, env: { ...process.env, PYTHONPATH: path.join(project, 'backend') },
+    cwd: project, env: { ...process.env, EGRA_AGENT_MODE: 'offline', PYTHONPATH: path.join(project, 'backend') },
     encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
   });
   for (const [variant, header, payload, accepted] of JSON.parse(output)) {

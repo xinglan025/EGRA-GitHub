@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from .dataset import CASE_PATTERN, read_manifest
+from .agent_provider import get_provider
 from .media import capture_digests, media_slots, verified_media
 from .report import recorded_stages, run_report
 from .requirements import is_confirmable_snapshot
@@ -56,7 +57,6 @@ def media_response(contents: bytes, slot: str, requested_range: str | None):
 def create_app(data_root: Path | None = None, db_path: Path | None = None):
     root = Path(data_root or os.environ.get("EGRA_DATA_ROOT", PROJECT_ROOT / "datasets")).resolve()
     database = Path(db_path or os.environ.get("EGRA_DB_PATH", PROJECT_ROOT / "runtime" / "egra.sqlite3")).resolve()
-    root.mkdir(parents=True, exist_ok=True)
 
     @asynccontextmanager
     async def lifespan(application):
@@ -65,7 +65,7 @@ def create_app(data_root: Path | None = None, db_path: Path | None = None):
             generate_dataset(root)
         application.state.cases = read_manifest(root)
         application.state.storage = Storage(database)
-        application.state.workflow = Workflow(root, application.state.storage)
+        application.state.workflow = Workflow(root, application.state.storage, provider=get_provider())
         yield
 
     application = FastAPI(title="EGRA offline synthetic demonstration", version="1.0.0", lifespan=lifespan)
@@ -89,7 +89,9 @@ def create_app(data_root: Path | None = None, db_path: Path | None = None):
             distribution = "public-synthetic"
         else:
             raise HTTPException(503, "The distribution model is unavailable.")
-        return {"status": "ok", "application": "egra-demo", "version": "1.0.0", "distribution": distribution}
+        provider = application.state.workflow.provider
+        return {"status": "ok", "application": "egra-demo", "version": "1.0.0", "distribution": distribution,
+                "agent_mode": provider.name if provider else "offline", "agent_model": provider.model if provider else None}
 
     @application.get("/api/cases")
     def cases():
@@ -152,7 +154,8 @@ def create_app(data_root: Path | None = None, db_path: Path | None = None):
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"})
 
-    application.mount("/datasets", StaticFiles(directory=root), name="datasets")
+    # The lifespan creates missing synthetic inputs when this application actually runs.
+    application.mount("/datasets", StaticFiles(directory=root, check_dir=False), name="datasets")
     frontend = PROJECT_ROOT / "frontend"
     if frontend.is_dir():
         application.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")

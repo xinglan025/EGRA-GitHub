@@ -40,6 +40,20 @@ In **Trace Details**, download JSON or HTML for a run. The JSON contains the str
 
 ## Prepare local inputs
 
+### Case-matching evaluation folds
+
+The evaluation uses five participant-disjoint query folds. Each participant contributes four records. For a given fold, all 32 records from its eight participants form the query set. All 128 records from the other 32 participants form the retrieval bank. Each record is queried once and is available for retrieval in the other four folds.
+
+To check a privately supplied membership manifest with Python, run:
+
+```powershell
+python backend/egra_core/case_folds.py path/to/case_bank.csv
+```
+
+The CSV requires `case_id`, `subject_id` and `owner_test_fold` (1–5). If the manifest includes `in_fold_1` through `in_fold_5`, the command checks those columns against participant membership. It prints per-fold counts. Evaluation code can call `split_case_bank(records)` and pass each fold's `memory` and `queries` records to its retrieval system. The interactive workbench retrieves previously confirmed cases from its own SQLite database. It can start with an empty history.
+
+### Workbench inputs
+
 The pinned environment can generate the synthetic test inputs locally. The server produces the same fixtures automatically when the data directory is empty.
 
 ```powershell
@@ -69,7 +83,7 @@ The 3D view is optional. To build its schematic model locally, install the build
 - **Sections 3.1–3.2.** The standard replay uses the supplied sustained-RMS synthetic case. Setting `localization_mode` to `candidate_grid_rms` in an isolated manifest uses the manuscript's candidate geometry with baseline-normalized RMS scoring. A missing anchor is routed to evidence recovery in this replay. The replay uses a Gaussian prototype classifier fitted to synthetic RMS references, PSPI from synthetic AU samples and a controlled Chinese vocabulary with literal spans. An unavailable trigger phase stays unknown. The synthetic confidence threshold is 0.60. Explicit cross-modal contradictions and insufficient confidence require review before finalization.
 - **Sections 3.2.3–3.3.** The replay ranks structurally compatible confirmed cases by controlled semantic overlap and task agreement. Matched records identify reusable requirements from the supported catalog. Current evidence supplies their links and current context supplies the applicable constraints. C2 rules mandate the strap and cushion relief actions and maintain retention when migration is reported. Z3 prefers preserving current draft directions and avoiding unnecessary changes within the feasible set.
 - **Algorithm 1.** The same validator checks initial and reconciled drafts. A handoff carries the current draft, evidence, reasons and any inconsistent constraints. The local policy retries transient I/O at most twice and records a strategy after successful validation. `RECOVER` is retained in the API for runs needing evidence or human review. `NO_DISCOMFORT` is the supported synthetic negative outcome.
-- **Section 4.** Reproducing the participant-level experiments requires the corresponding original inputs, fold definitions, trained Attention-MIL, TS2Vec and BERT-CRF artifacts, OpenFace outputs, BGE calibration and the stated DeepSeek settings. This replay uses deterministic skills and SQLite and verifies software behavior on synthetic known answers. [Official TS2Vec implementation](https://github.com/zhihanyue/ts2vec) · [Attention-MIL reference implementation](https://github.com/AMLab-Amsterdam/AttentionDeepMIL)
+- **Section 4.** Reproducing the participant-level experiments requires original inputs, fold assignments, trained models, calibration, device resources and expert references. The fold checker implements membership selection. The workbench's tests exercise its workflow using locally generated synthetic inputs. Model settings are described in the [workflow guide](spec.md#api).
 
 See [THIRD_PARTY.md](../THIRD_PARTY.md) for dependencies and licenses.
 

@@ -1,0 +1,9 @@
+# Requirement Formulation
+
+Form an initial draft. For each candidate, check whether its declared design rule applies to the event and whether the module supports the adjustment. When a supported action creates a dependency on another change, record that dependency in its reason. The shared validation and reconciliation stages will check the combined design.
+
+Review every candidate once. Select the requirements supported by the current event, individual conditions and the product boundary. Exclude a candidate when that support is lacking, and identify the gap in its reason. Each candidate's evidence_ids lists the observations bound to its evidence fields. For a selection, return that list and explain how its observations support the action. For an exclusion, cite the applicable subset of that list or an empty list. Copy the event's recorded reliability reasons to uncertainty for a selected candidate. Use an empty list when there is no recorded qualification.
+
+For a matched event, compare the selected historical case with the current event. Account for every historical requirement once. Mark a retained or adapted requirement with the identifier of its selected current candidate. Use retained when the action still applies unchanged. Use adapted when a changed action or an observed difference between the cases informed the decision, explaining that difference. Mark an excluded historical requirement with a null candidate identifier and explain the incompatibility. A selected candidate may originate entirely from current evidence.
+
+For an unmatched event, assess the candidates from current evidence and return an empty history. Explain how the observations and engineering conditions bear on each decision. If every candidate lacks support, return every exclusion with its reason for expert review.

@@ -25,6 +25,10 @@ A stored run includes case metadata, analysis, event field links, product bounda
 
 ## API
 
+The Requirement Analysis Agent uses one formulation skill and one reconciliation skill. Both receive the measured event, participant prior, case match and product boundary. The same validator checks each draft. Event schema v2 records evidence risk from low sEMG confidence or observed cross-modal conflict. Missing facial evidence gives undetermined consistency and requests review. Solver infeasibility can also trigger review. See the [event field dictionary](../backend/egra_core/agent_assets/event-fields.md), [skill output schemas](../backend/egra_core/agent_assets/skills.schema.json) and [workflow configuration](../backend/egra_core/agent_assets/workflow.json).
+
+The default mode is `offline`. For an API-backed run, set `EGRA_AGENT_MODE` to `deepseek` with `DEEPSEEK_API_KEY`, or `glm` with `ZAI_API_KEY`, in the shell used to start the server. Both providers share the same skills, output contract and workflow. The health response identifies the selected mode and requested model. Successful model requests store a provider receipt in the run. Selecting an API-backed mode sends the current skill input to the chosen provider.
+
 | Request | Result |
 |---|---|
 | `GET /api/health` | Application identity and health. |

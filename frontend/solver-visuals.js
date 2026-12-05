@@ -93,6 +93,9 @@
         "data-edge": `${edge.source}-${edge.target}`,
       });
       if (edge.pathType && edge.pathType !== 'context') path.setAttribute('marker-end',`url(#route-arrow-${edge.pathType})`);
+      if(edge.provenance) {
+        const title=svgElement('title'); title.textContent=edge.provenance; path.append(title);
+      }
       edgesLayer.append(path);
     });
 
@@ -102,8 +105,11 @@
         transform: `translate(${node.x} ${node.y})`,
         "data-node": node.id,
         role: "img",
-        "aria-label": `${node.label}, ${node.state}`,
+        "aria-label": [node.label,node.state,node.provenance].filter(Boolean).join(', '),
       });
+      if(node.provenance) {
+        const title=svgElement('title'); title.textContent=node.provenance; group.append(title);
+      }
       // Give the device root a clear visual anchor while keeping every other
       // module node on the same 18px radius scale.
       group.append(svgElement("circle", { r: 18 }));
@@ -140,11 +146,12 @@
       const states = gates.map(g=>candidate.gates?.[g.id]);
       const satisfied = states.length > 0 && states.every(s=>s==='pass'||s==='support');
       const blocked = states.includes('blocked');
-      const grounding = {direct:'Initial Draft',supporting:'Initial Draft',reconciled:'Reconciliation'}[candidate.grounding] || 'Unavailable';
+      const grounding = candidate.draftOrigin || 'Not recorded';
+      const kind = grounding==='Reconciliation'?'reconciled':grounding==='Initial Draft'?'direct':'unavailable';
       const [module,...rest] = String(candidate.label || 'Unavailable').split('·').map(s=>s.trim());
-      return {id:candidate.id,module,adjustment:rest.join(' · '),grounding,kind:candidate.grounding || 'unavailable',
+      return {id:candidate.id,module,adjustment:rest.join(' · '),grounding,kind,provenance:candidate.provenance,
         constraintFit:satisfied ? 'Satisfied' : blocked ? 'Blocked' : 'Needs review',
-        outcome:blocked ? 'Blocked' : satisfied && grounding!=='Unavailable' && candidate.outcome==='selected' ? 'Selected' : 'Needs review'};
+        outcome:blocked ? 'Blocked' : satisfied && candidate.outcome==='selected' ? 'Selected' : 'Needs review'};
     });
   }
 

@@ -99,6 +99,53 @@
     if(decision==='reject' || decision==='rejected')return 'Rejected';
     return confirmation ? 'Unrecognized saved decision' : '';
   }
+  function traceList(id, lines) {
+    const entries=lines.map(line=>{
+      const item=document.createElement('li');
+      item.textContent=line;
+      return item;
+    });
+    $(id).replaceChildren(...entries);
+  }
+  function observationLabel(id, observation) {
+    if(observation?.modality==='text')return `${id} “${observation.quote}” [${observation.start}, ${observation.end})`;
+    if(Number.isFinite(observation?.confidence))return `${id} · confidence ${observation.confidence.toFixed(3)}`;
+    if(Number.isFinite(observation?.start_s))return `${id} · ${observation.start_s}–${observation.end_s} s`;
+    return id;
+  }
+  function renderTraceSummaries(run) {
+    const execution=run?.execution;
+    const count=execution?.llm_calls;
+    const countLabel=Number.isInteger(count)?`${count} model call${count===1?'':'s'}`:'Call count unavailable';
+    const offline=execution?.provider==='offline';
+    $('analysis-mode').textContent=offline?'offline rule analysis'
+      :execution?.provider?`${execution.model || execution.provider} · ${countLabel}`:'requirement analysis';
+    const audit=execution?[offline?`Offline rule analysis · ${countLabel}`
+      :[execution.provider,execution.model && `requested ${execution.model}`,countLabel].filter(Boolean).join(' · ')]:[];
+    for(const call of Array.isArray(execution?.skill_calls)?execution.skill_calls:[]) {
+      if(call?.skill)audit.push([`#${call.number} ${call.skill}`,call.outcome,
+        call.receipt?.response_model && `reported model ${call.receipt.response_model}`,call.error].filter(Boolean).join(' · '));
+    }
+    traceList('agent-brief',audit.length?audit:[run?'Execution details unavailable.':'No run']);
+    const event=run?.evidence_contract;
+    const fields=Object.entries(event?.fields || {});
+    if(event?.context?.activity)fields.push(['activity',event.context.activity]);
+    const sources=fields.map(([key,field])=>{
+      const name=key[0].toUpperCase()+key.slice(1).replaceAll('_',' ');
+      const ids=Array.isArray(field?.evidence_ids)?field.evidence_ids:[];
+      return [`${name} · ${field?.value ?? 'Not reported'}`,...ids.map(id=>observationLabel(id,event.observations?.[id]))].join(' · ');
+    });
+    if(event?.reliability?.consistency)sources.push(`Cross-modal consistency · ${event.reliability.consistency}`);
+    if(run?.review_required === true)sources.push('Run review required');
+    traceList('evidence-brief',sources.length?sources:[run?'See the saved observations in the full event record.':'No run']);
+    const requirements=Array.isArray(run?.requirements)?run.requirements:[];
+    const actions=requirements.filter(item=>item?.parameter).map(item=>{
+      const provenance=state.view?.candidates.find(row=>row.id===item.module)?.provenance;
+      return [`${item.parameter} · ${item.direction}`,provenance,item.reason,
+        Array.isArray(item.evidence_ids) && item.evidence_ids.join(', ')].filter(Boolean).join(' — ');
+    });
+    traceList('requirement-brief',actions.length?actions:[run?'No recorded requirements.':'No run']);
+  }
   function decisionState() {
     const valid=state.view?.valid;
     $('confirm-run').disabled=state.busy || state.stale || !state.connected || !valid;
@@ -142,7 +189,9 @@
       const item=document.createElement('li');item.textContent=`${stage.name} · ${stage.status} · ${stage.elapsed_ms} ms — ${stage.message}`;$('stage-list').append(item);
     });
     $('requirement-record').textContent=run?JSON.stringify({requirements:run.requirements,constraints:run.constraints,solver:run.solver,validation_steps:run.validation_steps,drafts:run.drafts,reconciliation:run.reconciliation,handoff:run.handoff,display_boundary:'Hinge ROM fixed is a declared background presentation rule, not a Z3 hinge validation.'},null,2):'No run';
-    $('evidence-record').textContent=run?JSON.stringify({raw_text:entry?.raw_text,semantics:run.analysis?.semantics,boundary:run.analysis?.boundary,physiology:run.analysis?.physiology,facial:run.analysis?.facial,reliability:run.analysis?.reliability,event_package:run.event_package,source_kind:run.source_kind},null,2):'No run';
+    $('evidence-record').textContent=run?JSON.stringify(run.evidence_contract ?? {raw_text:entry?.raw_text,semantics:run.analysis?.semantics,boundary:run.analysis?.boundary,physiology:run.analysis?.physiology,facial:run.analysis?.facial,reliability:run.analysis?.reliability,event_package:run.event_package,source_kind:run.source_kind},null,2):'No run';
+    $('agent-record').textContent=run?JSON.stringify(run.execution ?? {},null,2):'No run';
+    renderTraceSummaries(run);
     $('run-record').textContent=run?JSON.stringify(run,null,2):'No run';
     for(const [id,suffix] of [['export-json','export'],['export-report','report']]) {
       if(run)$(id).href=`/api/runs/${encodeURIComponent(run.run_id)}/${suffix}`;else $(id).removeAttribute('href');

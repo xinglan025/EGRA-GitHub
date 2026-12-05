@@ -37,13 +37,13 @@ class BraceConstraints:
             Constraint("E_ADJUSTABLE", "Current liner boundary", "context",
                        adjustable == modules["liner"]["adjustable"]),
             # This scoped demonstration requires both contact-relief actions.
-            Constraint(STRAP.rule_id, "Reduce strap preload to address grounded pressure", "domain_rule",
+            Constraint(STRAP.rule_id, STRAP.engineering_relation, "domain_rule",
                        z3.Implies(contact, strap == STRAP.delta), evidence.get(STRAP.parameter, ())),
-            Constraint(CUSHION.rule_id, "Increase cushion area to spread the contact load", "domain_rule",
+            Constraint(CUSHION.rule_id, CUSHION.engineering_relation, "domain_rule",
                        z3.Implies(contact, cushion == CUSHION.delta), evidence.get(CUSHION.parameter, ())),
             Constraint("D3_STABILIZATION", "Retain stabilization when migration is reported", "domain_rule",
                        z3.Implies(migration, z3.Or(strap >= 0, liner == LINER.delta))),
-            Constraint(LINER.rule_id, "Compensate reduced preload through liner retention", "domain_rule",
+            Constraint(LINER.rule_id, LINER.engineering_relation, "domain_rule",
                        z3.Implies(z3.And(migration, strap == STRAP.delta), liner == LINER.delta),
                        evidence.get(LINER.parameter, ())),
             Constraint("H_FIXED_LINER", "The fixed liner retains its current setting", "hard",
@@ -51,12 +51,19 @@ class BraceConstraints:
             Constraint("D5_NO_UNNEEDED_CHANGE", "Without a migration prior, retain the liner", "domain_rule",
                        z3.Implies(z3.Not(migration), liner == 0)),
         ]
-        for rule in (STRAP, CUSHION):
+        for rule in RULES:
             module = modules[rule.module]
-            if not module["installed"] or not module["adjustable"]:
+            variable = self.variables[rule.parameter]
+            if module["adjustable"] and set(module["directions"]) != DELTAS.keys():
+                allowed = [variable == delta for direction, delta in DELTAS.items() if direction in module["directions"]]
+                self.constraints.append(Constraint(
+                    f"H_DIRECTIONS_{rule.module.upper()}", f"Declared directions for {rule.parameter}", "hard",
+                    z3.Or(*allowed) if allowed else z3.BoolVal(False, ctx=self.context),
+                ))
+            if rule is not LINER and (not module["installed"] or not module["adjustable"]):
                 self.constraints.append(Constraint(
                     f"H_FIXED_{rule.module.upper()}", f"{rule.module} is absent or fixed", "hard",
-                    self.variables[rule.parameter] == 0,
+                    variable == 0,
                 ))
         self.draft = {item["parameter"]: DELTAS[item["direction"]] for item in requirements}
 

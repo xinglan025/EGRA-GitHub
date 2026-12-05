@@ -23,15 +23,28 @@ POWERSHELL = shutil.which("pwsh")
 
 
 @pytest.mark.skipif(not POWERSHELL, reason="PowerShell 7 is unavailable")
-@pytest.mark.parametrize("same_edition", [True, False])
-def test_launcher_checks_the_edition_before_reusing_a_port(same_edition):
+@pytest.mark.parametrize(("same_edition", "running_mode", "running_model", "requested_mode", "requested_model", "reuse"), [
+    (True, "offline", None, "offline", "", True),
+    (False, "offline", None, "offline", "", False),
+    (True, "offline", None, "deepseek", "", False),
+    (True, "deepseek", "deepseek-v4-pro", "offline", "", False),
+    (True, "deepseek", "deepseek-v4-pro", "deepseek", "", True),
+    (True, "deepseek", "custom-a", "deepseek", "custom-b", False),
+    (True, "glm", "glm-5.3", "glm", "", True),
+    (True, "deepseek", "glm-5.3", "glm", "", False),
+    (True, "codex-cli", "custom-a", "codex-cli", "custom-a", True),
+    (True, None, None, "offline", "", False),
+])
+def test_launcher_checks_the_edition_and_agent_before_reusing_a_port(
+        same_edition, running_mode, running_model, requested_mode, requested_model, reuse):
     local = (ROOT / "frontend/assets/models/knee-brace-cad.glb").is_file()
     edition = "local-cad" if local == same_edition else "public-synthetic"
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            payload = json.dumps({"application": "egra-demo", "status": "ok",
-                                  "version": "1.0.0", "distribution": edition}).encode()
+            payload = json.dumps({"application": "egra-demo", "status": "ok", "version": "1.0.0",
+                                  "distribution": edition, "agent_mode": running_mode,
+                                  "agent_model": running_model}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -49,9 +62,10 @@ def test_launcher_checks_the_edition_before_reusing_a_port(same_edition):
             if local and os.name == "nt":
                 entries.append([os.environ["ComSpec"], "/d", "/c", str(ROOT / "启动演示.cmd")])
             for entry in entries:
+                env = dict(os.environ, EGRA_AGENT_MODE=requested_mode, EGRA_AGENT_MODEL=requested_model)
                 result = subprocess.run([*entry, "-Check", "-Port", str(server.server_port)],
-                                        capture_output=True, timeout=20)
-                assert (result.returncode == 0) == same_edition, result.stderr
+                                        capture_output=True, timeout=20, env=env)
+                assert (result.returncode == 0) == reuse, result.stderr
         finally:
             server.shutdown()
             thread.join()

@@ -13,7 +13,8 @@ import numpy as np
 from scipy.ndimage import uniform_filter1d
 
 from .dataset import SensingInputs, dataset_path
-from .evidence import LABELS, PHYSIOLOGY_CONFIDENCE_THRESHOLD, modality_consistency, supports_task_negative
+from .evidence import (LABELS, PHYSIOLOGY_CONFIDENCE_THRESHOLD, event_risk, modality_consistency, pspi_level,
+                       supports_task_negative)
 from .report_semantics import extract_report
 
 
@@ -24,8 +25,6 @@ def _read_csv(inputs: SensingInputs, relative: str, required: tuple[str, ...]) -
     data = np.atleast_1d(np.genfromtxt(BytesIO(inputs.read(relative)), delimiter=",", names=True))
     if data.dtype.names is None or any(name not in data.dtype.names for name in required):
         raise ValueError(f"Invalid CSV columns: {relative}")
-    if len(data) == 0 or any(not np.isfinite(data[name]).all() for name in required):
-        raise ValueError(f"Empty or non-finite evidence: {relative}")
     return data
 
 
@@ -199,7 +198,10 @@ def _facial(case: dict, inputs: SensingInputs, boundary: dict) -> dict:
         return result
     face = _read_csv(inputs, case["face_au_path"], ("time_s", "confidence", "AU4", "AU6", "AU7", "AU9", "AU10", "AU43"))
     times = face["time_s"]
-    if times[0] < 0 or times[-1] >= float(case["duration_s"]) or np.any(np.diff(times) <= 0):
+    if len(times) == 0:
+        return result
+    if (not np.isfinite(times).all() or times[0] < 0 or times[-1] >= float(case["duration_s"])
+            or np.any(np.diff(times) <= 0)):
         raise ValueError("AU timestamps must increase strictly within task duration")
     good = (face["confidence"] >= 0.8) & (face["confidence"] <= 1)
     good &= (times >= boundary["start"]) & (times < boundary["end"])
@@ -213,7 +215,7 @@ def _facial(case: dict, inputs: SensingInputs, boundary: dict) -> dict:
     index = int(np.argmax(scores))
     score, selected = float(scores[index]), eligible[index]
     # Preserve paper integer bands; continuous synthetic intensities extend their upper bounds.
-    level = 0 if score == 0 else int(np.searchsorted([2.0, 5.0], score, side="left")) + 1
+    level = pspi_level(score)
     result.update(available=True, pspi=score,
                   quality=float(selected["confidence"]), time=float(selected["time_s"]), level=level,
                   severity_mapping="Paper integer PSPI bands: 0 none, 1-2 mild, 3-5 moderate, 6-16 severe; synthetic continuous extension: 0 / (0,2] / (2,5] / (5,16]; no clinical validation")
@@ -229,7 +231,10 @@ def _facial(case: dict, inputs: SensingInputs, boundary: dict) -> dict:
 def analyze_case(case: dict, data_root: Path, *, input_sha256: dict | None = None) -> dict:
     """Compute aligned sensing from observed files plus independent references only."""
     inputs = SensingInputs(data_root, input_sha256)
-    signal = _read_csv(inputs, case["signal_path"], ("time_s", "emg_medial", "emg_lateral"))
+    signal_columns = ("time_s", "emg_medial", "emg_lateral")
+    signal = _read_csv(inputs, case["signal_path"], signal_columns)
+    if not len(signal) or any(not np.isfinite(signal[name]).all() for name in signal_columns):
+        raise ValueError(f"Empty or non-finite evidence: {case['signal_path']}")
     boundary, rms, baseline = _localize(case, signal)
     no_event = boundary.get("status") == "no_event"
     active_rms, log_contrast = None, None
@@ -277,6 +282,7 @@ def analyze_case(case: dict, data_root: Path, *, input_sha256: dict | None = Non
     ] + text_evidence
     return {"boundary": boundary, "physiology": physiology, "facial": facial, "semantics": semantics,
             "reliability": {"consistency": consistency, "risk": bool(reasons), "reasons": reasons,
-                            "paper_risk": low_confidence or consistency == "conflict",
+                            "paper_risk": not no_event and event_risk(
+                                physiology["confidence"], consistency, PHYSIOLOGY_CONFIDENCE_THRESHOLD),
                             "physiology_confidence_threshold": PHYSIOLOGY_CONFIDENCE_THRESHOLD},
             "chart": chart, "evidence": evidence}

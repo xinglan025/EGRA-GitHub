@@ -464,6 +464,32 @@ def test_low_confidence_flags_paper_risk_even_with_supporting_face(tmp_path):
     assert output["reliability"]["physiology_confidence_threshold"] == 0.6
 
 
+def test_tied_maximum_pspi_uses_earliest_qualified_sample_in_the_unshifted_window(tmp_path):
+    _, sensing = implementations()
+    rows = ("3.99,0.99,5,5,5,5,5,1\n4.05,0.79,5,5,5,5,5,1\n"
+            "4.25,0.80,3,0,0,0,0,0\n4.75,0.99,3,0,0,0,0,0\n5.00,0.99,5,5,5,5,5,1\n")
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], rows)
+    face = sensing.analyze_case(case, tmp_path)["facial"]
+    assert (face["time"], face["pspi"], face["quality"]) == (4.25, 3.0, 0.8)
+
+
+@pytest.mark.parametrize("rows,expected_time", [
+    ("3.9,0.99,nan,0,0,0,0,0\n4.1,0.5,nan,0,0,0,0,0\n4.25,0.9,3,0,0,0,0,0\n", 4.25),
+    ("4.1,0.99,nan,0,0,0,0,0\n4.2,nan,3,0,0,0,0,0\n", None),
+    ("", None),
+])
+def test_an_unscorable_facial_sample_does_not_discard_the_measured_event(tmp_path, rows, expected_time):
+    _, sensing = implementations()
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], rows)
+    output = sensing.analyze_case(case, tmp_path)
+    assert output["physiology"]["severity"] == "moderate"
+    assert output["facial"]["available"] is (expected_time is not None)
+    assert output["facial"]["time"] == expected_time
+    assert output["reliability"]["consistency"] == ("undetermined" if expected_time is None else "supported")
+    assert output["reliability"]["paper_risk"] is False
+    json.dumps(output, allow_nan=False)
+
+
 @pytest.mark.parametrize("times", [(4.5, 4.5), (4.5, 4.4), (4.5, 12.0)])
 def test_bad_au_timestamps_are_rejected(tmp_path, times):
     _, sensing = implementations()

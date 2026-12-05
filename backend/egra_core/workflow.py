@@ -7,9 +7,11 @@ from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
+from .agent_runtime import WORKFLOW, asset_hashes, run_skill
 from .constraints import BraceConstraints
 from .context import product_boundary, retrieve_cases
 from .evidence import build_event_package, empty_analysis, grounding_issues, supports_task_negative
+from .evidence_contract import EvidenceContractError, build_evidence_contract
 from .requirements import draft_issues, formulate, rebuild_draft
 from .sensing import analyze_case
 from .storage import Storage, utc_now
@@ -24,28 +26,30 @@ STAGES = {
     "retrieve": "查询案例和产品边界", "formulate": "形成需求草案", "validate": "共享需求验证",
     "reconcile": "协调工程约束", "recover": "恢复证据处理", "persist": "准备持久化快照",
 }
-MAX_TRANSITIONS, MAX_RECONCILIATIONS, MAX_RECOVERIES = 12, 2, 2
+MAX_TRANSITIONS = WORKFLOW["limits"]["agent_steps"]
+MAX_RECONCILIATIONS = WORKFLOW["limits"]["reconciliation_cycles"]
+MAX_RECOVERIES = WORKFLOW["limits"]["recovery_cycles"]
 AGENT_STAGES = {"formulate", "validate", "reconcile", "recover"}
 RETRY_SENSING = "retry_sensing"
 
 
 class Workflow:
-    def __init__(self, data_root: Path, storage: Storage, sensing_fn: Callable | None = None):
+    def __init__(self, data_root: Path, storage: Storage, sensing_fn: Callable | None = None, *, provider=None):
         self.data_root = Path(data_root)
         self.storage = storage
         self.sense = sensing_fn if sensing_fn is not None else self._sense_files
+        self.provider = provider
+        self.asset_hashes = asset_hashes()
         graph = StateGraph(RunState)
         for name, label in STAGES.items():
             graph.add_node(name, self._node(name, label))
-        graph.add_edge(START, "ingest")
-        for start, end in zip(
-            ("ingest", "localize", "ground", "retrieve", "formulate"),
-            ("localize", "ground", "retrieve", "formulate", "validate"),
-        ):
+        pipeline = WORKFLOW["pipeline"]
+        graph.add_edge(START, pipeline[0])
+        for start, end in zip(pipeline, pipeline[1:]):
             graph.add_edge(start, end)
-        graph.add_conditional_edges("validate", self._next_step, ["reconcile", "recover", "persist"])
-        graph.add_edge("reconcile", "validate")
-        graph.add_edge("recover", "localize")
+        graph.add_conditional_edges(pipeline[-1], self._next_step, sorted(set(WORKFLOW["on_validation"].values())))
+        for task, resume_at in WORKFLOW["resume_at"].items():
+            graph.add_edge(task, resume_at)
         graph.add_edge("persist", END)
         self.graph = graph.compile()
 
@@ -61,15 +65,19 @@ class Workflow:
             "analysis": empty_analysis(), "requirements": [], "candidates": [], "constraints": [],
             "stages": [], "retrieval": {}, "solver": {"status": "not_run", "model": None},
             "confirmation": None, "review_required": False, "recovery_reasons": [],
-            "event_package": None, "context": {}, "formulation": {}, "drafts": [], "validation_steps": [],
+            "event_package": None, "evidence_contract": None, "context": {}, "formulation": {}, "drafts": [], "validation_steps": [],
             "reconciliation": None, "recovery_attempts": [], "validated_recovery_actions": [],
             "handoff": None,
             "execution": {
                 "agent_steps": 0, "llm_calls": 0, "reconciliation_cycles": 0, "recovery_cycles": 0,
                 "max_agent_steps": MAX_TRANSITIONS, "max_reconciliation_cycles": MAX_RECONCILIATIONS,
                 "max_recovery_cycles": MAX_RECOVERIES,
+                "max_llm_calls": WORKFLOW["limits"]["llm_calls"], "skill_calls": [],
+                "provider": self.provider.name if self.provider else "offline",
+                "model": self.provider.model if self.provider else None,
+                "asset_sha256": self.asset_hashes.copy(),
             },
-            "workflow_version": 2,
+            "workflow_version": 4,
         }
         result = self.graph.invoke({"run": run}, config={"recursion_limit": 50})["run"]
         self.storage.save_run(result)
@@ -94,7 +102,7 @@ class Workflow:
 
     def _ingest(self, run):
         if run["source_kind"] != "synthetic":
-            run["recovery_reasons"].append("The offline demonstration expects declared synthetic evidence.")
+            run["recovery_reasons"].append("This demonstration expects declared synthetic evidence.")
             return "warning", run["recovery_reasons"][0]
         if not isinstance(run["case"].get("raw_text"), str):
             run["recovery_reasons"].append("The raw statement must be text.")
@@ -128,11 +136,16 @@ class Workflow:
         if run["status"] == "NO_DISCOMFORT":
             return "skipped", "Task-level result does not produce an event evidence package."
         analysis = run["analysis"]
-        run["review_required"] = bool(analysis["reliability"].get("risk") or not analysis["facial"].get("available"))
         if not run["recovery_reasons"]:
             package = build_event_package(run["case"], analysis)
             run["event_package"] = package
             run["recovery_reasons"].extend(grounding_issues(run["case"], package))
+            try:
+                run["evidence_contract"] = build_evidence_contract(run["case"], analysis, package)
+                run["review_required"] = run["evidence_contract"]["reliability"]["review_required"]
+            except EvidenceContractError as exc:
+                if not run["recovery_reasons"]:
+                    run["recovery_reasons"].append(str(exc))
         if run["recovery_reasons"]:
             run["review_required"] = True
             return "warning", "; ".join(run["recovery_reasons"])
@@ -153,10 +166,20 @@ class Workflow:
     def _formulate(self, run):
         if run["recovery_reasons"] or run["status"] == "NO_DISCOMFORT":
             return "skipped", "A draft requires a grounded discomfort event."
-        requirements, formulation = formulate(run["case"], run["event_package"], run["retrieval"])
+        requirements, formulation = formulate(run["case"], run["event_package"], run["retrieval"],
+                                              boundary=run["context"]["product_boundary"])
         run["formulation"] = formulation
+        if not requirements:
+            reason = "The installed modules offer no eligible contact adjustment for this event."
+            run["handoff_reason"] = "no_feasible_candidate"
+            run["recovery_reasons"].append(reason)
+            return "warning", reason
+        if self.provider is not None:
+            requirements = run_skill(self.provider, WORKFLOW["node_skills"]["formulate"], run, requirements)
+            if not requirements:
+                return ("error" if requirements is None else "warning"), run["recovery_reasons"][-1]
         run["candidates"] = [{
-            "id": "CAND-DIRECT", "label": "Contact relief using strap and cushion",
+            "id": "CAND-DIRECT", "label": "Initial contact relief draft",
             "origin": "direct", "fit": None, "outcome": "proposed",
         }]
         self._record_draft(run, "initial", requirements)
@@ -173,6 +196,8 @@ class Workflow:
         if run["status"] == "NO_DISCOMFORT":
             return "skipped", "No event-level requirement to validate."
         if run["recovery_reasons"]:
+            if run.get("handoff_reason"):
+                return self._record_validation(run, "UNRESOLVED", "; ".join(run["recovery_reasons"]))
             return self._record_validation(run, "RECOVER", "; ".join(run["recovery_reasons"]))
         if run.get("reconciliation_failed"):
             return self._record_validation(run, "UNRESOLVED", run["solver"]["message"])
@@ -214,8 +239,9 @@ class Workflow:
     def _next_step(self, state):
         run = state["run"]
         budget = run["execution"]
-        reconcile = run["status"] == "RECONCILE"
-        retry = run["status"] == "RECOVER" and run.get("recovery_action") == RETRY_SENSING
+        target = WORKFLOW["on_validation"][run["status"]]
+        reconcile = target == "reconcile"
+        retry = target == "recover" and run.get("recovery_action") == RETRY_SENSING
         if not (reconcile or retry):
             return "persist"
         required_steps = 2 if reconcile else 3
@@ -240,12 +266,16 @@ class Workflow:
             run["solver"] = outcome
             run["constraints"] = outcome["trace"]
             return "warning", outcome["message"]
+        draft = rebuild_draft(run["case"], run["event_package"], run["requirements"], outcome["model"])
+        if self.provider is not None:
+            draft = run_skill(self.provider, WORKFLOW["node_skills"]["reconcile"], run, draft)
+            if draft is None:
+                return "error", run["recovery_reasons"][-1]
         run["candidates"][-1]["outcome"] = "requires_reconciliation"
         run["candidates"].append({
             "id": "CAND-RECONCILED", "label": "Contact relief with liner retention compensation",
             "origin": "reconciled", "fit": None, "outcome": "proposed",
         })
-        draft = rebuild_draft(run["case"], run["event_package"], run["requirements"], outcome["model"])
         self._record_draft(run, "reconciled", draft)
         return "completed", "Reconstructed draft from the Z3 optimum; awaiting shared revalidation."
 
@@ -278,6 +308,7 @@ class Workflow:
                 "reason_code": run.pop("handoff_reason", "automatic_resolution_unavailable"),
                 "requirements": deepcopy(run["requirements"]),
                 "event_package": run["event_package"],
+                "evidence_contract": run["evidence_contract"],
                 "reasons": run["recovery_reasons"] or [run["validation_steps"][-1]["reason"]],
                 "conflicts": run["solver"].get("unsat_core", []),
             }

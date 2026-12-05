@@ -77,6 +77,27 @@ def test_retrieval_prefers_matching_task_at_the_same_semantic_score():
     assert result["best_match"]["id"] == "z"
 
 
+def test_reported_trigger_phase_changes_the_ranking_and_adaptation_context():
+    current = {**CURRENT_SEMANTICS, "trigger_phase": "weight bearing"}
+    matches = retrieve_cases(CURRENT_CASE, current, [
+        confirmed("a-unknown"), confirmed("b-swing", semantics={**CURRENT_SEMANTICS, "trigger_phase": "swing"}),
+        confirmed("z-stance", semantics=current.copy()),
+    ])["matches"]
+
+    assert [item["id"] for item in matches] == ["z-stance", "a-unknown", "b-swing"]
+    assert [item["score"] for item in matches] == [1, 0.8, 0.8]
+    assert matches[1]["differences"] == [{"field": "event.trigger_phase", "current": "weight bearing", "historical": None}]
+    assert matches[2]["differences"] == [{"field": "event.trigger_phase", "current": "weight bearing", "historical": "swing"}]
+
+
+def test_unreported_current_phase_cannot_be_inherited_from_the_history():
+    stored = confirmed("phase", semantics={**CURRENT_SEMANTICS, "trigger_phase": "weight bearing"})
+    match = retrieve_cases(CURRENT_CASE, CURRENT_SEMANTICS, [stored])["best_match"]
+
+    assert match["score"] == 1
+    assert match["differences"] == [{"field": "event.trigger_phase", "current": None, "historical": "weight bearing"}]
+
+
 def test_retrieval_reuses_legacy_confirmed_record_with_known_configuration():
     legacy = confirmed("legacy")
     for field in ("task", "side", "product", "configuration"):
@@ -135,3 +156,26 @@ def test_product_boundary_distinguishes_absent_parts_from_fixed_parts():
     assert result["modules"]["liner"]["directions"] == []
     assert result["modules"]["cushion"]["installed"] is False
     assert result["modules"]["strap"]["installed"] is True
+
+
+@pytest.mark.parametrize(("case_fields", "event_fields"), [
+    ({"side": None}, {}),
+    ({}, {"reported_side": "ambiguous"}),
+    ({}, {"reported_side": "left"}),
+    ({}, {"location": "left medial knee"}),
+    ({"product": {"model": "different device"}}, {}),
+    ({"configuration": "C1"}, {}),
+])
+def test_contact_mapping_requires_a_supported_device_and_a_consistent_side(case_fields, event_fields):
+    result = product_boundary({**CURRENT_CASE, **case_fields}, {**CURRENT_SEMANTICS, **event_fields})
+
+    assert result["relevant_modules"] == []
+    if "configuration" in case_fields or "product" in case_fields:
+        assert not result["constraints"]
+        assert not any(module["directions"] for module in result["modules"].values())
+
+
+def test_consistent_explicit_laterality_resolves_installed_contact_parts():
+    result = product_boundary(CURRENT_CASE, {**CURRENT_SEMANTICS, "location": "right medial knee",
+                                            "reported_side": "right"})
+    assert result["relevant_modules"] == ["strap", "cushion", "liner"]

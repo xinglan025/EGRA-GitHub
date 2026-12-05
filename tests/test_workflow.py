@@ -41,7 +41,7 @@ def observation(face=True):
         "physiology": {"severity": "moderate", "level": 2, "confidence": .8,
                        "method": "synthetic demo classifier", "class_probabilities": {"moderate": .8}},
         "facial": {"available": face, "frame_url": "/datasets/A24/frame.png" if face else None,
-                   "video_url": "/datasets/A24/video.mp4", "pspi": 6.0 if face else None,
+                   "video_url": "/datasets/A24/video.mp4", "pspi": 5.0 if face else None,
                    "quality": .95 if face else None, "time": 12.0 if face else None,
                    "level": 2 if face else None, "method": "PSPI"},
         "semantics": {"location": "medial knee contact", "sensation": "pressure",
@@ -110,12 +110,18 @@ def test_fixed_liner_is_unsatisfiable_and_not_confirmable(tmp_path):
 
 
 def test_missing_face_keeps_uncertainty_visible(tmp_path):
+    from egra_core.requirements import is_confirmable_snapshot
+
     flow, _ = engine(tmp_path, observation(face=False))
     run = flow.run(case("FACE_MISSING"))
     assert run["status"] == "VALID"
     assert run["analysis"]["reliability"]["consistency"] == "undetermined"
     assert run["review_required"] is True
     assert run["analysis"]["facial"]["pspi"] is None
+    assert run["evidence_contract"]["reliability"]["risk"] is False
+    assert is_confirmable_snapshot(run)
+    run["review_required"] = False
+    assert not is_confirmable_snapshot(run)
 
 
 @pytest.mark.parametrize("field", ["location", "sensation", "activity", "factor"])
@@ -220,6 +226,27 @@ def test_validator_rejects_observations_unbound_to_the_measured_event(tmp_path, 
     assert run["status"] == "RECOVER"
     assert run["solver"]["status"] == "not_run"
     assert not run["requirements"]
+    if damage == "low_confidence":
+        assert run["evidence_contract"]["fields"]["severity"]["value"] == "moderate"
+        assert run["evidence_contract"]["reliability"]["risk"] is True
+        assert run["handoff"]["evidence_contract"] == run["evidence_contract"]
+
+
+@pytest.mark.parametrize("installed, initial", [
+    (["strap", "liner"], ["REQ-STRAP"]),
+    (["hinge", "liner"], []),
+])
+def test_formulation_offers_only_actions_within_the_current_product_boundary(tmp_path, installed, initial):
+    entry = case()
+    entry["product"]["installed_modules"] = installed
+    flow, store = engine(tmp_path)
+    run = flow.run(entry)
+    assert [r["id"] for r in (run["drafts"][0]["requirements"] if run["drafts"] else [])] == initial
+    assert set(run["formulation"]["boundary_exclusions"]) == {"REQ-STRAP", "REQ-CUSHION"} - set(initial)
+    assert run["status"] == "UNRESOLVED" and store.confirmed_memory() == []
+    if not initial:
+        assert run["handoff"]["reason_code"] == "no_feasible_candidate"
+        assert run["execution"]["llm_calls"] == 0
 
 
 def test_failed_reconciliation_finalizes_current_candidate_for_handoff(tmp_path, monkeypatch):

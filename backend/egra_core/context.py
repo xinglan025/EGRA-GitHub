@@ -61,12 +61,12 @@ def _case_facts(entry):
 
 def _differences(current, historical, semantics, historical_semantics):
     differences = []
-    for field in SEMANTIC_FIELDS:
+    for field in (*SEMANTIC_FIELDS, "trigger_phase"):
         value = semantics.get(field)
         stored = historical_semantics.get(field)
         current_term = _semantic_term(field, value)
         stored_term = _semantic_term(field, stored)
-        if current_term and stored_term and current_term != stored_term:
+        if current_term != stored_term and (field == "trigger_phase" or (current_term and stored_term)):
             differences.append({"field": f"event.{field}", "current": value, "historical": stored})
     for field in ("task", "side"):
         value, stored = current.get(field), historical.get(field)
@@ -88,7 +88,9 @@ def retrieve_cases(case: dict, semantics: dict, memory: list[dict]) -> dict:
     facts = _case_facts(case)
     configuration, model = _term(facts["configuration"]), _term(facts["product_model"])
     task = _term(facts["task"])
-    event = {field: _semantic_term(field, semantics.get(field)) for field in SEMANTIC_FIELDS}
+    # A phase enters the similarity denominator only when this event supplies it.
+    fields = (*SEMANTIC_FIELDS, "trigger_phase") if _term(semantics.get("trigger_phase")) else SEMANTIC_FIELDS
+    event = {field: _semantic_term(field, semantics.get(field)) for field in fields}
     compatible = []
     for entry in memory:
         confirmation = entry.get("confirmation") or {}
@@ -103,11 +105,10 @@ def retrieve_cases(case: dict, semantics: dict, memory: list[dict]) -> dict:
         if model and stored_model and model != stored_model:
             continue
         stored_semantics = entry.get("semantics") or {}
-        stored_event = {field: _semantic_term(field, stored_semantics.get(field)) for field in SEMANTIC_FIELDS}
+        stored_event = {field: _semantic_term(field, stored_semantics.get(field)) for field in fields}
         if any(not event[field] or event[field] != stored_event[field] for field in ("location", "sensation")):
             continue
-        score = sum(bool(event[field]) and event[field] == stored_event[field] for field in SEMANTIC_FIELDS)
-        score /= len(SEMANTIC_FIELDS)
+        score = sum(bool(event[field]) and event[field] == stored_event[field] for field in fields) / len(fields)
         same_task = bool(task) and task == _term(historical["task"])
         identifier = entry["run_id"]
         match = {**entry, "id": identifier, "origin": "confirmed_memory",
@@ -133,20 +134,30 @@ def product_boundary(case: dict, semantics: dict) -> dict:
     product = facts["product"]
     parameter_names = {"strap": "strap_preload", "cushion": "cushion_contact_area",
                        "liner": "liner_retention", "hinge": "hinge_rom"}
+    models = (facts["product_model"], product.get("model"), product.get("product_model"))
+    supported = facts["configuration"] == "C2" and all(model in (None, "LLKJ-A") for model in models)
     installed_modules = product.get("installed_modules")
-    installed = (set(parameter_names) if installed_modules is None
-                 else {_term(module) for module in installed_modules})
+    installed = set(parameter_names) if supported else set()
+    if installed_modules is not None:
+        installed = {_term(module) for module in installed_modules}
     modules = {}
     for module, parameter in parameter_names.items():
         present = module in installed
-        adjustable = present and (module in ("strap", "cushion")
-                                  or (module == "liner" and product.get("liner_adjustable") is True))
-        directions = ["decrease", "retain", "increase"] if adjustable else ["retain"] if present else []
+        adjustable = supported and present and (module in ("strap", "cushion")
+                                                or (module == "liner" and product.get("liner_adjustable") is True))
+        directions = ["decrease", "retain", "increase"] if adjustable else ["retain"] if present and supported else []
         modules[module] = {"parameter": parameter, "installed": present,
                            "adjustable": adjustable, "directions": directions}
 
-    location = _semantic_term("location", semantics.get("location")) or None
-    relevant = [module for module in ("strap", "cushion", "liner") if module in installed]
+    raw_location = semantics.get("location")
+    location = _semantic_term("location", raw_location) or None
+    side = _term(facts["side"])
+    location_prefix = _term(raw_location).partition(" ")[0]
+    side_consistent = (side in ("left", "right") and semantics.get("reported_side") in (None, side)
+                       and (location_prefix not in ("left", "right") or location_prefix == side))
+    relevant = []
+    if supported and side_consistent and location == "medial knee contact":
+        relevant = [module for module in ("strap", "cushion", "liner") if module in installed]
     constraints = [{"id": "H_RETENTION_DEPENDENCY", "kind": "hard", "source": "declared_demo_rule",
                     "description": "With prior brace migration, reduced strap preload requires increased liner retention."}]
     if not modules["liner"]["adjustable"]:
@@ -157,5 +168,5 @@ def product_boundary(case: dict, semantics: dict) -> dict:
                             "description": "Preserve hinge range of motion in this demonstration."})
     return {"product_model": facts["product_model"], "configuration": facts["configuration"],
             "location": location, "side": facts["side"], "modules": modules,
-            "relevant_modules": relevant if location == "medial knee contact" else [],
-            "constraints": constraints, "source": "declared_synthetic_product_boundary"}
+            "relevant_modules": relevant, "constraints": constraints if supported else [],
+            "source": "declared_synthetic_product_boundary" if supported else "unsupported_product_boundary"}

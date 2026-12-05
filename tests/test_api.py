@@ -33,13 +33,23 @@ def client(generated, tmp_path):
         yield connection
 
 
+def test_constructing_app_defers_dataset_writes_until_it_starts(tmp_path):
+    data = tmp_path / "generated-on-start"
+    app = factory()(data, tmp_path / "runtime.sqlite3")
+    assert not data.exists()
+    with TestClient(app) as connection:
+        assert connection.get("/api/cases").status_code == 200
+        assert connection.get("/datasets/manifest.json").status_code == 200
+    assert (data / "manifest.json").is_file()
+
+
 def test_health_identity_cases_and_same_origin_static_files(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     models = Path(__file__).resolve().parents[1] / "frontend" / "assets" / "models"
     expected_distribution = "local-cad" if (models / "knee-brace-cad.glb").is_file() else "public-synthetic"
     assert health.json() == {"status": "ok", "application": "egra-demo", "version": "1.0.0",
-                             "distribution": expected_distribution}
+                             "distribution": expected_distribution, "agent_mode": "offline", "agent_model": None}
     cases = client.get("/api/cases").json()["cases"]
     assert {c["case_id"] for c in cases} == {"A24", "FACE_MISSING", "LOCKED_LINER"}
     assert client.get("/datasets/A24/frame.png").headers["content-type"] == "image/png"
@@ -75,6 +85,10 @@ def test_real_generated_pipeline_roundtrip_and_events(client, case_id, expected)
     if case_id == "FACE_MISSING":
         assert run["review_required"] is True
         assert run["analysis"]["reliability"]["consistency"] == "undetermined"
+        assert run["evidence_contract"]["reliability"]["risk"] is False
+        summary = client.get(f"/api/runs/{run['run_id']}/report").text.partition("<pre>")[0]
+        assert "Evidence risk</dt><dd>No additional risk flag" in summary
+        assert "Run review</dt><dd>Review required" in summary
     assert client.get(f"/api/runs/{run['run_id']}").json() == run
     events = client.get(f"/api/runs/{run['run_id']}/events").json()["events"]
     names = [event["name"] for event in events]

@@ -1,8 +1,11 @@
 """Formulation and reconciliation for the documented ordinal brace domain."""
 from dataclasses import dataclass
+from functools import lru_cache
+import re
 
 from .context import product_boundary
 from .evidence import EXPECTED_SEMANTICS, build_event_package, grounding_issues
+from .evidence_contract import build_evidence_contract
 from .report_semantics import extract_report
 
 
@@ -15,14 +18,18 @@ class Rule:
     rule_id: str
     goal: str
     reason: str
+    engineering_relation: str
 
 
 STRAP = Rule("REQ-STRAP", "strap", "strap_preload", -1, "D1_CONTACT_RELIEF",
-             "Relieve localized medial pressure", "Grounded strap pressure activates D1.")
+             "Relieve localized medial pressure", "Grounded strap pressure activates D1.",
+             "For grounded medial strap pressure, reduce strap preload to relieve local compression.")
 CUSHION = Rule("REQ-CUSHION", "cushion", "cushion_contact_area", 1, "D2_CONTACT_AREA",
-               "Distribute focal contact load", "Grounded medial contact pressure activates D2.")
+               "Distribute focal contact load", "Grounded medial contact pressure activates D2.",
+               "For grounded medial contact pressure, increase the contact area of the cushion at that interface to distribute the load.")
 LINER = Rule("REQ-LINER", "liner", "liner_retention", 1, "D4_RETENTION_COMPENSATION",
-             "Preserve brace retention", "D3 requires stability and D4 compensates for reduced preload.")
+             "Preserve brace retention", "D3 requires stability and D4 compensates for reduced preload.",
+             "With a migration prior and reduced strap preload, increase liner retention to preserve stability.")
 RULES = (STRAP, CUSHION, LINER)
 BY_ID = {rule.requirement_id: rule for rule in RULES}
 DIRECTIONS = {-1: "decrease", 0: "retain", 1: "increase"}
@@ -57,14 +64,23 @@ def _requirement(rule, case, package, *, adapted_from=None):
     return result
 
 
-def formulate(case, package, retrieval):
-    """Adapt compatible history or derive the two-scope draft from current facts."""
+def formulate(case, package, retrieval, *, boundary=None):
+    """Form the initial C2 catalogue within the installed contact region and adjustment domain."""
+    if boundary is None:
+        boundary = product_boundary(case, {"location": package["fields"]["location"]["value"]})
     match = retrieval.get("best_match")
     history = {item["id"]: item for item in (match or {}).get("requirements", [])
                if isinstance(item, dict) and "id" in item}
     changes = []
     requirements = []
+    exclusions = {}
     for rule in (STRAP, CUSHION):
+        module = boundary["modules"][rule.module]
+        if (rule.module not in boundary["relevant_modules"] or not module["installed"]
+                or not module["adjustable"] or module["parameter"] != rule.parameter
+                or DIRECTIONS[rule.delta] not in module["directions"]):
+            exclusions[rule.requirement_id] = "The current product boundary does not offer this adjustment."
+            continue
         previous = history.get(rule.requirement_id)
         adapted = None
         if match and previous:
@@ -76,12 +92,14 @@ def formulate(case, package, retrieval):
         elif match:
             changes.append({"id": rule.requirement_id, "action": "added_from_current_evidence"})
         requirements.append(_requirement(rule, case, package, adapted_from=adapted))
+    offered = {item["id"] for item in requirements}
     changes.extend({"id": identifier, "action": "excluded_from_initial_draft"} for identifier in history
-                   if identifier not in {STRAP.requirement_id, CUSHION.requirement_id})
+                   if identifier not in offered)
     return requirements, {
         "route": "matched" if match else "unmatched",
         "source_run_id": match["run_id"] if match else None,
         "differences": retrieval.get("differences", []), "adaptation": changes,
+        **({"boundary_exclusions": exclusions} if exclusions else {}),
     }
 
 
@@ -129,7 +147,7 @@ def _complete_validation_trace(run, version):
     required = {"H_DOMAIN", "E_CONTACT", "E_MIGRATION", "E_ADJUSTABLE",
                 "D3_STABILIZATION", "H_FIXED_LINER", "D5_NO_UNNEEDED_CHANGE"}
     required.update(rule.rule_id for rule in RULES)
-    if version == 2:
+    if version >= 2:
         required.update(f"DRAFT_{rule.parameter.upper()}" for rule in RULES)
         last = run["validation_steps"][-1]
         if last["status"] != "VALID" or last["solver_status"] != "sat" or last["constraints"] != trace:
@@ -150,8 +168,16 @@ def _complete_validation_trace(run, version):
 def _confirmed_adjustments_match(run, package, version):
     case, analysis = run["case"], run["analysis"]
     boundary = product_boundary(case, analysis["semantics"])
-    if version == 2 and (run["context"]["product_boundary"]["modules"] != boundary["modules"]
+    if version >= 2 and (run["context"]["product_boundary"]["modules"] != boundary["modules"]
                          or run["event_package"] != package):
+        return False
+    if version >= 3 and run["evidence_contract"] != build_evidence_contract(
+            case, analysis, package, schema_version=1 if version == 3 else 2):
+        return False
+    if version >= 4 and run["review_required"] is not run["evidence_contract"]["reliability"]["review_required"]:
+        return False
+    if version >= 3 and run["context"] != {"participant_prior": case["participant"],
+                                           "case_match": run["retrieval"], "product_boundary": boundary}:
         return False
     expected = RULES if case["participant"]["prior_migration"] else (STRAP, CUSHION)
     model = run["solver"]["model"]
@@ -168,11 +194,150 @@ def _confirmed_adjustments_match(run, package, version):
             and not draft_issues(requirements, package, analysis["evidence"], legacy=version == 1))
 
 
+@lru_cache(maxsize=1)
+def _installed_assets():
+    # The skill runtime imports the rule catalogue in this module.
+    from .agent_runtime import asset_hashes
+    return asset_hashes()
+
+
+def _calls_by_draft(execution, drafts):
+    """Partition ordered attempts by checkpoint, allowing a correction before acceptance."""
+    calls, count = execution["skill_calls"], execution["llm_calls"]
+    if not isinstance(calls, list) or type(count) is not int or count != len(calls):
+        raise ValueError("Incomplete model request count.")
+    if execution["provider"] == "offline":
+        if count or execution["model"] is not None:
+            raise ValueError("Offline execution cannot have a model receipt.")
+        return [[] for _ in drafts]
+    if (not 1 <= count <= 5 or not isinstance(execution["provider"], str) or not execution["provider"].strip()
+            or not isinstance(execution["model"], str) or not execution["model"].strip()):
+        raise ValueError("Invalid model execution identity or budget.")
+    groups = [[] for _ in drafts]
+    revision = 0
+    for number, call in enumerate(calls, 1):
+        if (revision >= len(drafts) or type(call["number"]) is not int or call["number"] != number
+                or type(call["source_draft_version"]) is not int or call["source_draft_version"] != revision
+                or not re.fullmatch("[0-9a-f]{64}", call["request_sha256"])):
+            raise ValueError("Model attempt does not belong to this checkpoint.")
+        receipt = call.get("receipt", {})
+        if (not isinstance(receipt, dict) or receipt.get("channel", execution["provider"]) != execution["provider"]
+                or receipt.get("requested_model", execution["model"]) != execution["model"]):
+            raise ValueError("Inconsistent provider receipt.")
+        groups[revision].append(call)
+        if call["outcome"] == "accepted" and receipt:
+            revision += 1
+        elif call["outcome"] != "invalid_output" or not call["error"].strip():
+            raise ValueError("No accepted model answer.")
+    if revision != len(drafts):
+        raise ValueError("Missing accepted answer for a recorded draft.")
+    return groups
+
+
+def _replay_skill(run, skill, candidates, calls, hashes):
+    from .agent_runtime import request_sha256, skill_request
+    from .agent_skills import apply_skill, prepare_skill, skill_messages
+    payload = prepare_skill(skill, run, run["evidence_contract"], candidates)
+    same_prompt = all(hashes[name] == _installed_assets()[name]
+                      for name in ("agent.md", "skills.schema.json", skill + ".md"))
+    messages = skill_messages(skill, payload) if same_prompt else None
+    correction = None
+    for call in calls:
+        if (call["skill"] != skill or (same_prompt and
+                call["request_sha256"] != request_sha256(skill_request(messages, correction)))):
+            raise ValueError("The recorded model request does not match this draft and evidence.")
+        correction = call.get("error")
+    return apply_skill(skill, payload, calls[-1]["response"], candidates)
+
+
+def _matching_optimum(run):
+    optimum = run["reconciliation"]
+    if optimum["status"] != "sat" or optimum["unsat_core"] or optimum["model"] != run["solver"]["model"]:
+        return False
+
+    def rules(trace):
+        return {item["id"]: (item["kind"], item["expression"]) for item in trace}
+
+    expected = rules(item for item in run["constraints"] if not item["id"].startswith("DRAFT_"))
+    return (len(optimum["trace"]) == len(expected) and rules(optimum["trace"]) == expected
+            and all(row["satisfied"] is True for row in optimum["trace"]))
+
+
+def _draft_checkpoints(run):
+    """Follow recorded shared validations through recovery or reconciliation to final persistence."""
+    from .agent_runtime import WORKFLOW
+    execution, limits = run["execution"], WORKFLOW["limits"]
+    pipeline = WORKFLOW["pipeline"]
+    expected_stages = list(pipeline)
+    conflicts = {}
+    for step in run["validation_steps"][:-1]:
+        if step["status"] == "RECOVER" and step["draft_version"] is None:
+            expected_stages.extend(["recover", *pipeline[pipeline.index("localize"):]])
+        elif step["status"] == "RECONCILE" and step["solver_status"] == "unsat" and step["conflicts"]:
+            if not set(step["conflicts"]) <= {item["id"] for item in step["constraints"]}:
+                raise ValueError("Draft conflicts must refer to tested constraints.")
+            conflicts[step["draft_version"]] = step
+            expected_stages.extend(["reconcile", "validate"])
+        else:
+            raise ValueError("Unexpected pre-final validation.")
+    stages = run["stages"]
+    if ([s["name"] for s in stages] != [*expected_stages, "persist"]
+            or len(run["drafts"]) != len(conflicts) + 1 or bool(conflicts) != bool(run["reconciliation"])):
+        raise ValueError("Stages are inconsistent with the draft checkpoints.")
+    last_status = {s["name"]: s["status"] for s in stages}
+    if any(status != "completed" for status in last_status.values()):
+        raise ValueError("The last attempt at each necessary stage must have completed.")
+    counts = {"agent_steps": sum(s["name"] in ("formulate", "validate", "reconcile", "recover") for s in stages),
+              "reconciliation_cycles": expected_stages.count("reconcile"),
+              "recovery_cycles": expected_stages.count("recover") + sum(
+                  call["outcome"] == "invalid_output" for call in execution["skill_calls"]),
+              "llm_calls": len(execution["skill_calls"])}
+    for name, count in counts.items():
+        maximum = execution["max_" + name]
+        if (type(execution[name]) is not int or execution[name] != count or type(maximum) is not int
+                or not count <= maximum <= limits[name]):
+            raise ValueError("Execution counters are inconsistent with the recorded trace.")
+    return conflicts
+
+
+def _v3_drafts_match(run, package):
+    """Replay archive projections against their inputs without a provider, solver or database call."""
+    from .agent_skills import formulation_adaptation
+    drafts, execution = run["drafts"], run["execution"]
+    calls = _calls_by_draft(execution, drafts)
+    hashes = execution["asset_sha256"]
+    if not all(re.fullmatch("[0-9a-f]{64}", hashes[k]) for k in ("agent.md", "skills.schema.json",
+                                                                 "formulation.md", "reconciliation.md")):
+        return False
+    conflicts = _draft_checkpoints(run)
+    candidates, formulation = formulate(run["case"], package, run["retrieval"], boundary=run["context"]["product_boundary"])
+    for index, (draft, attempts) in enumerate(zip(drafts, calls)):
+        skill = "reconciliation" if index else "formulation"
+        if draft["kind"] != ("reconciled" if index else "initial") or draft["version"] != index + 1:
+            return False
+        checkpoint = run
+        if index:
+            if not _matching_optimum(run):
+                return False
+            candidates = rebuild_draft(run["case"], package, drafts[index - 1]["requirements"],
+                                       run["reconciliation"]["model"])
+            checkpoint = {**run, "drafts": drafts[:index], "validation_steps": [conflicts[index]]}
+        if attempts:
+            candidates = _replay_skill(checkpoint, skill, candidates, attempts, hashes)
+            if not index:
+                formulation["adaptation"] = formulation_adaptation(attempts[-1]["response"])
+        if candidates != draft["requirements"]:
+            return False
+    return formulation == run["formulation"]
+
+
 def is_confirmable_snapshot(run):
     """Check the stored decision and its supporting evidence before adding retrieval memory."""
     try:
         version = run.get("workflow_version", 1)
-        if type(version) is not int or version not in (1, 2) or run["status"] != "VALID":
+        if type(version) is not int or version not in (1, 2, 3, 4) or run["status"] != "VALID":
+            return False
+        if version < 3 and ("evidence_contract" in run or "skill_calls" in (run.get("execution") or {})):
             return False
         case, analysis = run["case"], run["analysis"]
         if run["source_kind"] != "synthetic" or case["source_kind"] != "synthetic" or run["case_id"] != case["case_id"]:
@@ -185,7 +350,8 @@ def is_confirmable_snapshot(run):
             return False
         package = build_event_package(case, analysis)
         return (not grounding_issues(case, package) and _complete_validation_trace(run, version)
-                and _confirmed_adjustments_match(run, package, version))
+                and _confirmed_adjustments_match(run, package, version)
+                and (version < 3 or _v3_drafts_match(run, package)))
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         # Imported historical JSON may have missing fields or fields of the wrong type.
         return False

@@ -1,4 +1,5 @@
 """Bind event fields to aligned observations and their current task context."""
+from bisect import bisect_left
 from math import isfinite
 
 
@@ -40,6 +41,16 @@ def modality_consistency(physiology, facial):
     if physiology.get("level") is None or not facial.get("available"):
         return "undetermined"
     return "supported" if abs(physiology["level"] - facial["level"]) <= 1 else "conflict"
+
+
+def event_risk(confidence, consistency, threshold):
+    """Equation 9 applies to a classified event, including undetermined facial support."""
+    return confidence < threshold or consistency == "conflict"
+
+
+def pspi_level(score):
+    """Table 5 integer bands, extended to continuous synthetic AU intensities."""
+    return bisect_left((0, 2, 5), score)
 
 
 def empty_analysis():
@@ -123,8 +134,8 @@ def build_event_package(case, analysis):
     return package
 
 
-def grounding_issues(case, package):
-    """Validate current evidence and context before formulating any adjustment."""
+def event_binding_issues(case, package):
+    """Validate the measured window and its observations independently of design eligibility."""
     issues = list(package.get("binding_issues", []))
     boundary = package["boundary"]
     start, end = boundary.get("start"), boundary.get("end")
@@ -139,22 +150,13 @@ def grounding_issues(case, package):
     fields = package["fields"]
     if "EMG_WINDOW" not in fields["activity"]["evidence_ids"]:
         issues.append("The event interval lacks matching measured sEMG window evidence.")
-    for name, expected in EXPECTED_SEMANTICS.items():
-        field = fields[name] if name != "factor" else fields["contributing_factor"]
-        if field["value"] != expected or not field["spans"]:
-            issues.append(f"Missing or unsupported evidence binding: {name}.")
     severity = fields["severity"]
     confidence = severity["confidence"]
     level = package["physiology"].get("level")
-    if (not severity["evidence_ids"] or type(level) is not int or not 1 <= level <= 3
+    if (not severity["evidence_ids"] or type(level) is not int or not 0 <= level <= 3
             or severity["value"] != LABELS[level] or type(confidence) not in (float, int)
-            or not PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1):
-        issues.append("An evidence-linked positive sEMG severity is required.")
-
-    reported_side = package["reported_side"]
-    if reported_side is not None and reported_side != case.get("side"):
-        issues.append("The reported knee side conflicts with the declared wearing side.")
-
+            or not 0 <= confidence <= 1):
+        issues.append("A measured sEMG class and confidence must be linked to this event.")
     reliability = package["reliability"]
     face = package["facial"]
     if face.get("available"):
@@ -166,6 +168,24 @@ def grounding_issues(case, package):
     if (type(level) is int and (not face.get("available") or type(face.get("level")) is int)
             and reliability.get("consistency") != modality_consistency(package["physiology"], face)):
         issues.append("The recorded cross-modal consistency does not match the observed levels.")
+    return issues
+
+
+def grounding_issues(case, package):
+    """Determine whether this event supports the scoped engineering rules."""
+    issues = event_binding_issues(case, package)
+    for name, expected in EXPECTED_SEMANTICS.items():
+        field = package["fields"][name if name != "factor" else "contributing_factor"]
+        if field["value"] != expected or not field["spans"]:
+            issues.append(f"Missing or unsupported evidence binding: {name}.")
+    level = package["physiology"].get("level")
+    confidence = package["fields"]["severity"]["confidence"]
+    if (type(level) is not int or level == 0 or type(confidence) not in (float, int)
+            or not PHYSIOLOGY_CONFIDENCE_THRESHOLD <= confidence <= 1):
+        issues.append("An evidence-linked positive sEMG severity is required.")
+    if package["reported_side"] is not None and package["reported_side"] != case.get("side"):
+        issues.append("The reported knee side conflicts with the declared wearing side.")
+    reliability = package["reliability"]
     if reliability.get("consistency") == "conflict":
         issues.append("Cross-modal conflict requires a review of the sEMG severity evidence.")
     elif reliability.get("paper_risk"):
