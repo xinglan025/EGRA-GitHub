@@ -62,7 +62,36 @@
     return states;
   }
 
-  function boundaryGraph(states, sensation, hasRun) {
+  function sameAction(a,b) {
+    return a && b && ['module','parameter','direction'].every(key=>a[key]===b[key]);
+  }
+
+  function draftSource(requirement, drafts) {
+    let previous=null, previousVersion=null, label='Not recorded', detail='';
+    for(const draft of drafts) {
+      const current=Array.isArray(draft?.requirements) && draft.requirements.find(item=>item?.id===requirement.id);
+      if(!current || !Number.isInteger(draft.version) || !['initial','reconciled'].includes(draft.kind)) {
+        previous=null; previousVersion=draft?.version; label='Not recorded'; detail='';
+        continue;
+      }
+      const change=!previous?'added':sameAction(previous,current)?'preserved':'revised';
+      const basis=current.reconciliation_basis;
+      if(basis && basis.source_draft_version===previousVersion && basis.change!==change) {
+        label='Not recorded'; detail='';
+      } else if(change!=='preserved') {
+        label=draft.kind==='initial'?'Initial Draft':'Reconciliation';
+        detail=`${label} v${draft.version}${draft.kind==='reconciled'?' · '+change:''}`;
+      } else if(detail) {
+        detail+=` · preserved in v${draft.version}`;
+      }
+      previous=current;
+      previousVersion=draft.version;
+    }
+    if(!sameAction(previous,requirement)){ label='Not recorded'; detail=''; }
+    return {draftOrigin:label,provenance:`${detail || 'Draft origin not recorded'} · Evidence origin: ${requirement.origin || 'not recorded'}`};
+  }
+
+  function boundaryGraph(states, sensation, hasRun, candidates) {
     const productGraph = structuredClone(graph);
     const compression = productGraph.nodes.find(node => node.id === 'compression');
     if (!hasRun || sensation !== 'pressure') {
@@ -70,6 +99,16 @@
       compression.label = compression.labelLines.join(' ');
     }
     const affectedNodes = {strap: ['strap','preload'], cushion: ['cushion','area'], liner: ['liner','retention'], hinge: ['hinge']};
+    for(const row of candidates) {
+      const [part,action]=affectedNodes[row.id];
+      for(const node of productGraph.nodes.filter(node=>node.id===part || node.id===action)) {
+        node.provenance=row.provenance;
+        if(node.id===action && row.draftOrigin==='Reconciliation')node.pathType='reconciled';
+      }
+      const edge=productGraph.edges.find(edge=>edge.source===part && edge.target===action);
+      edge.provenance=row.provenance;
+      if(row.draftOrigin==='Reconciliation')edge.pathType='reconciled';
+    }
     const blocked = new Set();
     for (const [name, state] of Object.entries(states)) {
       if (state === 'adjustable' || (name === 'hinge' && state === 'fixed')) continue;
@@ -98,6 +137,7 @@
     const entry = (run ? run.case : selectedCase) || {}, analysis = run?.analysis || {}, facial = analysis.facial || {}, reliability = analysis.reliability || {};
     const eventSide = analysis.semantics?.reported_side || entry.side;
     const records = Array.isArray(run?.stages) ? run.stages : [];
+    const drafts = Array.isArray(run?.drafts) ? run.drafts : [];
     const phaseRail = derivePhaseRail(records);
     const parts = moduleStates(entry, run?.context?.product_boundary);
     const trace = Array.isArray(run?.constraints) ? run.constraints : [];
@@ -129,18 +169,29 @@
       const selected = run.status === 'VALID' && run.solver?.status === 'sat' && run.solver?.model?.[spec.key] === spec.delta
         && requirement.status === 'validated' && Object.values(states).every(value => value === 'pass');
       const outcome = selected ? 'selected' : Object.values(states).includes('blocked') ? 'blocked' : 'unavailable';
-      return [{id:spec.id,label:`${spec.module} · ${spec.parameter} ${spec.delta<0?'↓':'↑'}`,grounding:spec.grounding,outcome,gates:states}];
+      return [{id:spec.id,label:`${spec.module} · ${spec.parameter} ${spec.delta<0?'↓':'↑'}`,
+        ...draftSource(requirement,drafts),outcome,gates:states}];
     });
     const allDrawable = candidates.length > 0 && candidates.length === requirements.length
       && candidates.every(row => row.outcome === 'selected');
     let valid = certified && allDrawable;
     if (!hasVerdict && allDrawable) {
       // Offline snapshots have no server verdict. Only the recorded, supported rule set can certify them.
-      const migration = entry.participant?.prior_migration;
-      const expected = migration ? specs : specs.slice(0, 2);
-      valid = typeof migration === 'boolean' && expected.length === candidates.length
-        && expected.every(spec => candidates.some(row => row.id === spec.id))
-        && (migration || run.solver.model.liner_retention === 0)
+      let matchesDraft;
+      if (run.workflow_version === 5) {
+        const final = drafts.at(-1);
+        const step = run.validation_steps?.at(-1);
+        matchesDraft = step?.status === 'VALID' && step.solver_status === 'sat' && final?.version === step.draft_version
+          && Array.isArray(final?.requirements) && final.requirements.length === requirements.length
+          && requirements.every(item => final.requirements.some(other => other.id === item.id && sameAction(other,item)));
+      } else {
+        const migration = entry.participant?.prior_migration;
+        const expected = migration ? specs : specs.slice(0, 2);
+        matchesDraft = typeof migration === 'boolean' && expected.length === candidates.length
+          && expected.every(spec => candidates.some(row => row.id === spec.id));
+      }
+      valid = matchesDraft && specs.every(spec => run.solver.model[spec.key] ===
+          (candidates.some(row => row.id === spec.id) ? spec.delta : 0))
         && phaseRail.stages[3]?.status === 'completed' && constraints.size === trace.length
         && check(['H_FIXED_LINER','D5_NO_UNNEEDED_CHANGE']) === 'pass'
         && trace.every(item => item?.satisfied === true);
@@ -149,7 +200,7 @@
     if (!valid) candidates.forEach(item=>{if(item.outcome==='selected') item.outcome='unavailable';});
     const actualStatus = !run ? 'READY' : valid ? 'VALID'
       : ['UNRESOLVED','RECOVER','NO_DISCOMFORT'].includes(run.status) ? run.status : 'UNVERIFIED';
-    const productGraph = boundaryGraph(parts, analysis.semantics?.sensation, Boolean(run));
+    const productGraph = boundaryGraph(parts, analysis.semantics?.sensation, Boolean(run),candidates);
     const triggerPhase = analysis.semantics?.trigger_phase ?? run?.event_package?.fields?.trigger_phase?.value;
     const matches = Array.isArray(run?.retrieval?.matches) ? run.retrieval.matches.filter(Boolean) : [];
     const retrievalStage = records.findLast(stage => stage?.name === 'retrieve');
@@ -158,17 +209,22 @@
     else if (matches.length) matchStatus = `${matches.length} matched`;
     else if (Array.isArray(run?.retrieval?.matches)) matchStatus = 'Unmatched';
     let riskLabel = 'Not loaded';
-    if (reliability.risk === true) riskLabel = 'Review required';
+    if ([4,5].includes(run?.workflow_version) || [2,3].includes(run?.evidence_contract?.schema_version)) {
+      const risk = run.evidence_contract?.reliability?.risk;
+      riskLabel = risk === true ? 'Flagged' : risk === false ? 'Not flagged' : 'Not assessed';
+    }
+    else if (reliability.risk === true) riskLabel = 'Review required';
     else if (run?.review_required === true) riskLabel = 'Run review required';
     else if (reliability.risk === false) riskLabel = 'Not flagged';
     const details = matches.map(item=>`${item.case_id || item.id} · ${item.origin==='confirmed_memory'?'Confirmed memory':'Declared demo reference'} · overlap ${Number(item.score ?? item.fit ?? 0).toFixed(3)}`);
     const selectedRequirements = valid ? candidates.map(row => {
       const spec = specs.find(item => item.id === row.id);
       const record = requirements.find(item => item.id === spec.backendId);
-      return {...spec, record, evidenceIds: record.evidence_ids};
+      return {...spec, goal:record.design_goal || spec.goal, record, evidenceIds: record.evidence_ids, draftOrigin:row.draftOrigin, provenance:row.provenance};
     }) : [];
+    const primary = selectedRequirements[0];
     const model = {
-      actualStatus,valid,phaseRail,
+      actualStatus,valid,phaseRail,hasReconciledDraft:drafts.some(draft=>draft?.kind==='reconciled'),
       session:{id:entry.case_id || run?.case_id || 'Unavailable',task:`${entry.task || 'Recorded movement'} · ${entry.side || 'unknown'} knee · ${entry.configuration || 'unknown'}`},
       event:{window:windowLabel(analysis.boundary),summary:entry.raw_text || 'Raw text unavailable',location:analysis.semantics?.location ? `${eventSide ? capitalize(eventSide)+' ' : ''}${analysis.semantics.location}` : 'Not loaded',trigger_phase:triggerPhase ? capitalize(triggerPhase) : run ? 'Not reported' : 'Not loaded',sensation:capitalize(analysis.semantics?.sensation),severity:capitalize(analysis.physiology?.severity),reliability:[
         {id:'facial',label:facial.available === true ? `Available · PSPI ${Number.isFinite(facial.pspi) ? facial.pspi.toFixed(1) : 'unavailable'}` : facial.available === false ? 'Missing' : 'Not loaded'},
@@ -182,7 +238,11 @@
       ],
       productGraph,constraintGates:gates,candidates,
       requirements:selectedRequirements,
-      validatedRequirement:valid ? {module:'Medial Strap',parameter:'Preload',direction:'Decrease',goal:specs[0].goal,preservation:'Brace retention',evidenceIds:selectedRequirements[0].evidenceIds,trace:'Complete',details:[run.solver.message,'Z3 validates the finite design deltas in this run.']} : {trace:run ? actualStatus : 'Pending',details:[actualStatus === 'UNVERIFIED' ? 'The saved result lacks a consistent validation record.' : run?.solver?.message || 'Run the real offline analysis.','No validated adjustment is available.']}
+      validatedRequirement:primary ? {
+        module:primary.module, parameter:primary.parameter, direction:primary.direction, goal:primary.goal,
+        preservation:selectedRequirements.some(item => item.id === 'liner') ? 'Brace retention' : undefined,
+        evidenceIds:primary.evidenceIds, trace:'Complete', details:[run.solver.message,primary.record.reason].filter(Boolean)
+      } : {trace:run ? actualStatus : 'Pending',details:[actualStatus === 'UNVERIFIED' ? 'The saved result lacks a consistent validation record.' : run?.solver?.message || 'Run the analysis to view its result.','No validated adjustment is available.']}
     };
     const chart = analysis.chart;
     const data = chart ? {series:{time:chart.times,signal:chart.raw,rms:chart.rms},peakWindow:analysis.boundary} : null;

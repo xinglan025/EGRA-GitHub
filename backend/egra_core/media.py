@@ -35,10 +35,13 @@ def aligned_face(run):
     case, analysis = run.get("case"), run.get("analysis")
     if not isinstance(case, dict) or not isinstance(analysis, dict):
         return False
-    relative = case.get("frame_path")
-    facial = analysis.get("facial")
+    return aligned_face_observation(case, analysis.get("facial"))
+
+
+def aligned_face_observation(case, facial):
     if not isinstance(facial, dict):
         return False
+    relative = case.get("frame_path")
     observed, frame_time = facial.get("time"), facial.get("frame_time_s")
     recorded = case.get("frame_time_s", 12.0)
     return bool(relative and facial.get("available") and facial.get("frame_url") == f"/datasets/{relative}"
@@ -47,6 +50,8 @@ def aligned_face(run):
 
 
 def verified_media(run, root, slot):
+    if slot == "frame":  # The v2 evidence contract names the facial still this way.
+        slot = "face"
     case = run.get("case")
     relative = media_slots(case).get(slot)
     if not relative or (slot == "face" and not aligned_face(run)):

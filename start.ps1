@@ -7,11 +7,21 @@ $pythonExe = Join-Path $demoRoot '.venv\Scripts\python.exe'
 $baseUrl = "http://127.0.0.1:$Port"
 $localModel = Join-Path $demoRoot 'frontend\assets\models\knee-brace-cad.glb'
 $edition = if (Test-Path -LiteralPath $localModel) { 'local-cad' } else { 'public-synthetic' }
+$agentMode = ($env:EGRA_AGENT_MODE ?? 'offline').Trim().ToLowerInvariant()
+$agentModel = ($env:EGRA_AGENT_MODEL ?? '').Trim()
+switch ($agentMode) {
+    'offline' { $agentModel = '' }
+    'deepseek' { if (-not $agentModel) { $agentModel = 'deepseek-v4-pro' } }
+    'glm' { if (-not $agentModel) { $agentModel = 'glm-5.3' } }
+    'codex-cli' { if (-not $agentModel) { $agentModel = 'gpt-6.2-sol' } }
+    default { throw 'EGRA_AGENT_MODE must be offline, deepseek, glm or codex-cli.' }
+}
 
 function Test-DemoHealth {
     try {
         $health = Invoke-RestMethod -Uri "$baseUrl/api/health" -TimeoutSec 2
-        return $health.application -eq 'egra-demo' -and $health.status -eq 'ok' -and $health.distribution -eq $edition
+        return $health.application -eq 'egra-demo' -and $health.status -eq 'ok' -and $health.distribution -eq $edition -and
+            $health.agent_mode -ceq $agentMode -and ([string]$health.agent_model) -ceq $agentModel
     } catch { return $false }
 }
 
@@ -20,9 +30,9 @@ if (Test-DemoHealth) {
     if (-not ($Check -or $NoBrowser)) { Start-Process $baseUrl }
     return
 }
-if ($Check) { throw "No healthy EGRA $edition service at $baseUrl" }
+if ($Check) { throw "No matching EGRA $edition service for agent '$agentMode $agentModel' at $baseUrl" }
 $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
-if ($Port -in $listeners.Port) { throw "Port $Port is already in use. Choose another -Port for $edition." }
+if ($Port -in $listeners.Port) { throw "Port $Port is in use. Choose another -Port for $edition with agent '$agentMode $agentModel'." }
 
 if (-not (Test-Path -LiteralPath $pythonExe)) {
     $bundled = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe'

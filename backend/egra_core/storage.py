@@ -6,6 +6,7 @@ from math import isfinite
 from pathlib import Path
 import sqlite3
 
+from .context import matching_semantics
 from .requirements import is_confirmable_snapshot, snapshot_status
 
 
@@ -131,7 +132,7 @@ class Storage:
     def _memory_record(run):
         case = run["case"]
         memory = {"run_id": run["run_id"], "case_id": run["case_id"], "source_kind": run["source_kind"],
-                  "semantics": run["analysis"]["semantics"], "requirements": run["requirements"],
+                  "semantics": matching_semantics(run), "requirements": run["requirements"],
                   "participant": case["participant"], "configuration": case["configuration"],
                   "task": case["task"], "side": case["side"], "product": case["product"],
                   "confirmation": run["confirmation"]}

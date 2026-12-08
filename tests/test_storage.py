@@ -39,6 +39,38 @@ def recovered_snapshot(tmp_path_factory, snapshot_inputs):
     return Workflow(snapshot_inputs, store, sensing_fn=sense).run(read_manifest(snapshot_inputs)[0])
 
 
+@pytest.mark.parametrize("alteration", ["forbidden_liner", "missing_prior_preference", "false_sources",
+                                        "omitted_sources", "false_rule", "inactive_rule", "optimum_citations"])
+def test_archive_review_reconstructs_constraints_from_the_case(tmp_path, valid_snapshot, alteration):
+    from copy import deepcopy
+
+    run = deepcopy(valid_snapshot)
+    participant = run["case"]["participant"]
+    if alteration == "forbidden_liner":
+        participant["allowed_directions"] = {"liner_retention": []}
+    elif alteration == "missing_prior_preference":
+        participant["preferred_directions"] = {"strap_preload": "retain"}
+    run["context"]["participant_prior"] = deepcopy(participant)
+    traces = [run["solver"]["trace"], run["constraints"], run["validation_steps"][-1]["constraints"],
+              run["reconciliation"]["trace"]]
+    for trace in traces:
+        prior = next(row for row in trace if row["id"] == "E_MIGRATION")
+        fixed = next(row for row in trace if row["id"] == "H_FIXED_LINER")
+        if alteration == "false_sources": prior["context_refs"] = ["/context/product_boundary/modules/hinge"]
+        if alteration == "omitted_sources": prior.pop("context_refs", None)
+        if alteration == "false_rule": fixed["expression"] = "True"
+        if alteration == "inactive_rule": fixed["active"] = True
+    if alteration == "optimum_citations":
+        next(row for row in traces[-1] if row["id"] == "E_CONTACT")["evidence_ids"] = []
+
+    store = Storage(tmp_path / "review.sqlite3")
+    store.save_run(run)
+    assert store.list_runs()[0]["status"] == "UNVERIFIED"
+    with pytest.raises(ValueError, match="VALID"):
+        store.confirm(run["run_id"], "confirm")
+    assert store.confirmed_memory() == []
+
+
 def test_snapshot_retry_cannot_undo_an_explicit_decision(tmp_path, valid_snapshot):
     storage = Storage(tmp_path / "review.sqlite3")
     run = valid_snapshot

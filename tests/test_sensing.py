@@ -464,6 +464,32 @@ def test_low_confidence_flags_paper_risk_even_with_supporting_face(tmp_path):
     assert output["reliability"]["physiology_confidence_threshold"] == 0.6
 
 
+def test_tied_maximum_pspi_uses_earliest_qualified_sample_in_the_unshifted_window(tmp_path):
+    _, sensing = implementations()
+    rows = ("3.99,0.99,5,5,5,5,5,1\n4.05,0.79,5,5,5,5,5,1\n"
+            "4.25,0.80,3,0,0,0,0,0\n4.75,0.99,3,0,0,0,0,0\n5.00,0.99,5,5,5,5,5,1\n")
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], rows)
+    face = sensing.analyze_case(case, tmp_path)["facial"]
+    assert (face["time"], face["pspi"], face["quality"]) == (4.25, 3.0, 0.8)
+
+
+@pytest.mark.parametrize("rows,expected_time", [
+    ("3.9,0.99,nan,0,0,0,0,0\n4.1,0.5,nan,0,0,0,0,0\n4.25,0.9,3,0,0,0,0,0\n", 4.25),
+    ("4.1,0.99,nan,0,0,0,0,0\n4.2,nan,3,0,0,0,0,0\n", None),
+    ("", None),
+])
+def test_an_unscorable_facial_sample_does_not_discard_the_measured_event(tmp_path, rows, expected_time):
+    _, sensing = implementations()
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], rows)
+    output = sensing.analyze_case(case, tmp_path)
+    assert output["physiology"]["severity"] == "moderate"
+    assert output["facial"]["available"] is (expected_time is not None)
+    assert output["facial"]["time"] == expected_time
+    assert output["reliability"]["consistency"] == ("undetermined" if expected_time is None else "supported")
+    assert output["reliability"]["paper_risk"] is False
+    json.dumps(output, allow_nan=False)
+
+
 @pytest.mark.parametrize("times", [(4.5, 4.5), (4.5, 4.4), (4.5, 12.0)])
 def test_bad_au_timestamps_are_rejected(tmp_path, times):
     _, sensing = implementations()
@@ -546,6 +572,55 @@ def test_activity_elsewhere_in_recording_precludes_a_task_wide_negative(tmp_path
     boundary = run["analysis"]["boundary"]
     assert boundary["start"] is None and boundary["end"] is None
     assert boundary["task_peak"]["start"] == 8
+
+
+@pytest.mark.parametrize("task,reported", [
+    ("level walking", "平地行走"), ("stair ascent", "上楼梯"),
+    ("sit-to-stand", "从坐位起立"), ("stair descent", "下台阶"),
+])
+def test_explicit_study_activity_reaches_a_confirmable_draft_and_stays_distinct_from_phase(tmp_path, task, reported):
+    from egra_core.requirements import is_confirmable_snapshot
+    case = grid_case(tmp_path, (4.5, 5.0), [(4.0, 5.0, 2.8)], "4.25,0.96,3,0,0,0,0,0\n")
+    text = f"{reported}时，左膝内侧有压迫，绑带太紧。"
+    run, store = run_observed_case(tmp_path, {**case, "task": task, "raw_text": text})
+    assert run["status"] == "VALID", run["recovery_reasons"]
+    assert is_confirmable_snapshot(store.get_run(run["run_id"]))
+    event = run["evidence_contract"]
+    assert event["context"]["activity"]["value"] == task
+    assert event["observations"]["TXT_ACTIVITY"]["quote"] == reported
+    assert event["fields"]["trigger_phase"]["value"] is None
+
+
+@pytest.mark.parametrize("text,activity,denied", [
+    ("以前下楼时不适，现在平地步行时未感到任何不适。", "level walking", True),
+    ("上台阶时没有任何不适。", "stair ascent", True),
+    ("从坐位起立时未感到任何不适。", "sit-to-stand", True),
+    ("平地行走时没有任何不适，上楼时没有任何不适。", None, False),
+    ("上楼还是下楼时左膝内侧有压迫。", None, False),
+    ("可能在平地行走时有压迫。", None, False),
+    ("以前上楼时有压迫。", None, False),
+    ("没有上楼，膝内侧有压迫。", None, False),
+])
+def test_study_activity_requires_one_current_task_and_preserves_explicit_denial(text, activity, denied):
+    from egra_core.report_semantics import extract_report
+    semantics, evidence = extract_report(text, "left")
+    assert semantics["activity"] == activity
+    assert (semantics["discomfort_report"]["status"] == "explicitly_denied") is denied
+    assert sum(item["id"] == "TXT_ACTIVITY" for item in evidence) == int(activity is not None)
+
+
+def test_negative_with_two_explicit_tasks_cannot_be_applied_to_the_recorded_task(tmp_path):
+    case = grid_case(tmp_path, (4.5, 5.0))
+    run, _ = run_observed_case(tmp_path, {**case, "task": "level walking",
+                                          "raw_text": "平地行走时没有任何不适，上楼时没有任何不适。"})
+    assert run["status"] == "RECOVER" and run["event_package"] is None
+
+
+def test_legacy_positive_replay_uses_its_original_single_task_vocabulary():
+    from egra_core.report_semantics import extract_report
+    text = "下楼梯或平地行走时，左膝内侧受压迫，绑带太紧。"
+    assert extract_report(text, "left")[0]["activity"] is None
+    assert extract_report(text, "left", legacy_activity=True)[0]["activity"] == "stair descent"
 
 
 @pytest.mark.parametrize("text,expected", [

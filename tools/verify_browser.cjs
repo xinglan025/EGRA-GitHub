@@ -67,6 +67,37 @@ async function check(directory) {
         !window.LiveWorkflow.state.busy, expected);
     }
 
+    async function checkRiskAndReview(run, consistency, evidenceReview, runReview) {
+      const event = run.evidence_contract;
+      assert.equal(event.schema_version, 3);
+      const face = event.observations.FACE_PSPI;
+      assert.equal(event.reliability.facial_quality, face?.quality ?? null);
+      if (face?.representative_frame) {
+        const slot = face.representative_frame.media_slot;
+        const response = await page.request.get(url + '/api/runs/' + run.run_id + '/media/' + slot);
+        assert.equal(response.status(), 200);
+        assert.match(response.headers()['content-type'], /^image\//);
+      }
+      assert.equal(event.reliability.consistency, consistency);
+      assert.equal(event.reliability.risk, false);
+      assert.equal(event.reliability.review_required, evidenceReview);
+      assert.equal(run.review_required, runReview);
+      const modalLabel = page.locator('[data-reliability="1"] span');
+      const riskLabel = page.locator('[data-reliability="2"] span');
+      assert.ok(await riskLabel.isVisible());
+      assert.equal(await modalLabel.innerText(), consistency[0].toUpperCase() + consistency.slice(1));
+      assert.equal(await riskLabel.innerText(), 'Not flagged');
+      await panel(page, '.trace-trigger', true);
+      const brief = page.locator('#evidence-brief');
+      const summary = brief.locator('..').locator(':scope > summary');
+      await summary.click();
+      assert.ok(await brief.isVisible());
+      const review = brief.getByText('Run review required', {exact: true});
+      assert.equal(await review.isVisible(), runReview);
+      await summary.click();
+      await panel(page, '.trace-trigger', false);
+    }
+
     // Read the same origin through Chrome's network stack, as the workbench does.
     const readJson = endpoint => page.evaluate(async path => {
       const response = await fetch(path, {cache: 'no-store'});
@@ -101,7 +132,9 @@ async function check(directory) {
           assert.ok(summary.includes(run.run_id) && summary.includes(`<strong>${run.status}</strong>`));
           assert.equal(summary.includes('data:image/png;base64,'), Boolean(stored.analysis.facial.frame_url));
           assert.ok(summary.includes(review === 'confirm' ? '<dd>Confirmed' : '<dd>Rejected'));
-          if (stored.review_required) assert.ok(summary.includes('Evidence risk</dt><dd>Review required'));
+          if (stored.review_required) assert.ok(summary.includes('Run review</dt><dd>Review required'));
+          if ([2,3].includes(stored.evidence_contract?.schema_version) && stored.evidence_contract.reliability.risk === false)
+            assert.ok(summary.includes('Evidence risk</dt><dd>No additional risk flag'));
         }
       }
       await panel(page, '.trace-trigger', false);
@@ -140,6 +173,7 @@ async function check(directory) {
     assert.equal(geometry.cards.length, 3);
     assert.ok(geometry.cards.every(card => card.visible));
     assert.deepEqual(geometry.outcomes, [[90,30],[90,30],[90,30]]);
+    await checkRiskAndReview(normal, 'supported', false, false);
     async function checkCad() {
       for (const [part, pin] of [['strap','01'],['cushion','02'],['liner',null]]) {
         await page.locator('[data-model-part="'+part+'"]').click();
@@ -211,10 +245,12 @@ async function check(directory) {
     assert.equal(missing.formulation.source_run_id, normal.run_id);
     assert.equal(missing.review_required, true);
     assert.equal(await page.locator('#face-frame').isVisible(), false);
+    await checkRiskAndReview(missing, 'undetermined', true, true);
     await decision(page, '#confirm-run', 'confirm');
     await checkSavedCase(missing, 'confirm');
     const locked = await run('LOCKED_LINER');
     assert.equal(locked.status, 'UNRESOLVED');
+    await checkRiskAndReview(locked, 'supported', false, true);
     assert.equal(await page.locator('.final-requirement').count(), 0);
     assert.ok(await page.locator('#confirm-run').isDisabled());
     if (hasModel) assert.equal(await page.locator('#orthosis-canvas').getAttribute('data-highlighted-part'), 'none');

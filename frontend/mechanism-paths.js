@@ -26,6 +26,8 @@
     const item=make('div',`paths-row ${row.outcome==='Selected'?`grounding-${row.kind}`:'is-blocked'}`); item.dataset.pathId=row.id;
     const name=make('div','paths-name'); name.append(make('strong','',row.module),make('small','',row.adjustment));
     const grounding=make('span',`grounding-badge is-${row.kind}`); grounding.append(icon(row.kind),make('span','',row.grounding));
+    grounding.title=row.provenance;
+    grounding.setAttribute('aria-label',row.provenance);
     const fit=make('span',`constraint-fit ${row.constraintFit==='Satisfied'?'is-satisfied':'needs-review'}`);
     fit.append(icon(row.constraintFit==='Satisfied'?'check':'unavailable'),make('span','',row.constraintFit));
     const outcome=make('span',`paths-outcome ${row.outcome==='Selected'?'is-selected':''}`,row.outcome);

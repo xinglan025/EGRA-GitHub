@@ -60,6 +60,25 @@ async function lifecycleHarness(bookmark='') {
 }
 async function checkLifecycle(){
   const archived=await lifecycleHarness();
+  const auditRun={...archived.saved,
+    execution:{provider:'codex-cli',model:'configured-model',llm_calls:1,skill_calls:[
+      {number:1,skill:'formulation',outcome:'accepted',receipt:{response_model:'reported-model'}}]},
+    evidence_contract:{fields:{sensation:{value:'pressure',evidence_ids:['T1']},
+      trigger_phase:{value:null,evidence_ids:[]}},context:{activity:{value:'walk',evidence_ids:['T2','W']}},
+      observations:{T1:{modality:'text',quote:'压迫',start:3,end:5},
+        T2:{modality:'text',quote:'走路',start:0,end:2},W:{modality:'physiology',start_s:2,end_s:3}}},
+    requirements:[{id:'R1',parameter:'strap_preload',direction:'decrease',reason:'The local pressure supports relief.',
+      evidence_ids:['T1']}]};
+  archived.context.LiveWorkflow.record(auditRun);
+  assert.match(archived.element('analysis-mode').textContent,/configured-model · 1 model call$/);
+  assert.match(archived.element('agent-brief').children.map(c=>c.textContent).join(' '),/formulation.*accepted.*reported-model/i);
+  assert.match(archived.element('evidence-brief').children.map(c=>c.textContent).join(' '),/T1.*压迫.*3.*5/);
+  assert.match(archived.element('evidence-brief').children.map(c=>c.textContent).join(' '),/Trigger phase.*Not reported/i);
+  assert.match(archived.element('evidence-brief').children.map(c=>c.textContent).join(' '),/Activity.*T2.*走路.*W.*2–3 s/i);
+  assert.match(archived.element('requirement-brief').children.map(c=>c.textContent).join(' '),/strap_preload.*decrease.*local pressure.*T1/);
+  archived.context.LiveWorkflow.record({...archived.saved,execution:{provider:'offline',llm_calls:0,skill_calls:[]}});
+  assert.match(archived.element('agent-brief').children.map(c=>c.textContent).join(' '),/0 model calls/);
+  assert.equal(archived.element('analysis-mode').textContent,'offline rule analysis');
   const before=archived.adaptations();
   archived.context.LiveWorkflow.record({...archived.saved,confirmation:'confirm'});
   assert.equal(archived.adaptations()-before,1,'each snapshot is adapted once for the entire view');
@@ -143,7 +162,7 @@ async function main(){
   const right=clone(normal);right.case.side='right';assert.equal(adaptRun(right).model.event.location,'Right medial knee contact');
   delete right.case.side;assert.equal(adaptRun(right).model.event.location,'medial knee contact');
   assert.deepEqual(adapted.data.series.time,[0,12,24]);
-  assert.deepEqual(deriveCheckRows(adapted.model.candidates,adapted.model.constraintGates).map(row=>[row.grounding,row.outcome]),[['Initial Draft','Selected'],['Initial Draft','Selected'],['Reconciliation','Selected']]);
+  assert.deepEqual(deriveCheckRows(adapted.model.candidates,adapted.model.constraintGates).map(row=>[row.grounding,row.outcome]),Array(3).fill(['Not recorded','Selected']));
   assert.equal(deriveViewModel(adapted.model).requirements.length,3);
   assert.deepEqual(adapted.model.validatedRequirement.evidenceIds,['TXT_FACTOR','EMG_SEVERITY']);
   const two=clone(normal);

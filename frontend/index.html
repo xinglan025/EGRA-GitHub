@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#e9edef" />
-    <meta name="description" content="Requirement Analysis Workspace — real offline synthetic evidence workflow." />
+    <meta name="description" content="Analyze synthetic wearing events and trace design requirements to their evidence and engineering constraints." />
     <title>Requirement Analysis Workspace</title>
     <script>
       if (location.protocol === 'file:') location.replace('http://127.0.0.1:8766/');
@@ -169,7 +169,7 @@
                   <h3 id="solver-flow-title">Candidate Requirement Checks</h3>
                 </div>
                 <div class="paths-column-headings" aria-hidden="true">
-                  <span>Candidate</span><span>Origin</span><span>Constraint fit</span><span>Outcome</span>
+                  <span>Candidate</span><span>Draft origin</span><span>Constraint fit</span><span>Outcome</span>
                 </div>
                 <div id="candidate-paths" class="paths-list" aria-label="Candidate constraint paths"></div>
               </section>
@@ -222,8 +222,18 @@
                 <p id="confirmation-status">No review decision</p>
                 <a id="export-json" download>Download JSON</a> · <a id="export-report" download>Download HTML report</a>
                 <details><summary>Measured workflow stages</summary><ol id="stage-list"></ol></details>
-                <details><summary>Requirement fields and rule trace</summary><pre id="requirement-record"></pre></details>
-                <details><summary>Raw text spans / sensing methods</summary><pre id="evidence-record"></pre></details>
+                <details><summary>Requirement fields and rule trace</summary>
+                  <ul id="requirement-brief"></ul>
+                  <details><summary>Drafts, constraints and solver record</summary><pre id="requirement-record"></pre></details>
+                </details>
+                <details><summary>Event evidence and field sources</summary>
+                  <ul id="evidence-brief"></ul>
+                  <details><summary>Full event record</summary><pre id="evidence-record"></pre></details>
+                </details>
+                <details><summary>Agent skills and model calls</summary>
+                  <ul id="agent-brief"></ul>
+                  <details><summary>Full execution record</summary><pre id="agent-record"></pre></details>
+                </details>
                 <details><summary>Synthetic movement video</summary><video id="evidence-video" controls preload="none"></video></details>
                 <details><summary>Persisted run record</summary><pre id="run-record"></pre></details>
               </div>
@@ -234,7 +244,7 @@
         </aside>
       </section>
 
-      <footer class="provenance">SYNTHETIC / 合成演示数据 · offline rule analysis · <span id="model-provenance"></span></footer>
+      <footer class="provenance">SYNTHETIC / 合成演示数据 · <span id="analysis-mode">requirement analysis</span> · <span id="model-provenance"></span></footer>
     </main>
   </body>
 </html>

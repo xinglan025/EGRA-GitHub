@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Requirement Analysis Agent skill outputs",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill", "decisions", "history"],
+      "properties": {
+        "skill": {
+          "const": "formulation"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["candidate_id", "evidence_ids", "reason", "uncertainty", "disposition"],
+            "if": {"properties": {"disposition": {"const": "select"}}},
+            "then": {"properties": {"evidence_ids": {"minItems": 1}}},
+            "properties": {
+              "candidate_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "\\S"
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "pattern": "\\S"
+                },
+                "uniqueItems": true,
+                "maxItems": 64
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 700,
+                "pattern": "\\S"
+              },
+              "uncertainty": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 700,
+                  "pattern": "\\S"
+                },
+                "uniqueItems": true,
+                "maxItems": 32
+              },
+              "disposition": {
+                "enum": ["select", "exclude"]
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requirement_id", "disposition", "candidate_id", "reason"],
+            "if": {"properties": {"disposition": {"const": "excluded"}}},
+            "then": {"properties": {"candidate_id": {"type": "null"}}},
+            "else": {"properties": {"candidate_id": {"type": "string", "minLength": 1, "pattern": "\\S"}}},
+            "properties": {
+              "requirement_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "\\S"
+              },
+              "difference_fields": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S"},
+                "uniqueItems": true,
+                "maxItems": 64
+              },
+              "disposition": {
+                "enum": ["retained", "adapted", "excluded"]
+              },
+              "candidate_id": {
+                "type": ["string", "null"],
+                "maxLength": 160
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 700,
+                "pattern": "\\S"
+              }
+            }
+          },
+          "minItems": 0,
+          "maxItems": 64
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skill", "source_draft_version", "decisions"],
+      "properties": {
+        "skill": {
+          "const": "reconciliation"
+        },
+        "source_draft_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["candidate_id", "evidence_ids", "reason", "uncertainty", "change", "constraint_ids"],
+            "if": {"properties": {"change": {"enum": ["preserved", "added", "revised"]}}},
+            "then": {"properties": {"evidence_ids": {"minItems": 1}}},
+            "properties": {
+              "candidate_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "\\S"
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "pattern": "\\S"
+                },
+                "uniqueItems": true,
+                "maxItems": 64
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 700,
+                "pattern": "\\S"
+              },
+              "uncertainty": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 700,
+                  "pattern": "\\S"
+                },
+                "uniqueItems": true,
+                "maxItems": 32
+              },
+              "change": {
+                "enum": ["preserved", "added", "revised", "removed"]
+              },
+              "constraint_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160,
+                  "pattern": "\\S"
+                },
+                "uniqueItems": true,
+                "maxItems": 64,
+                "minItems": 1
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      }
+    }
+  ]
+}

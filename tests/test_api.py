@@ -33,13 +33,23 @@ def client(generated, tmp_path):
         yield connection
 
 
+def test_constructing_app_defers_dataset_writes_until_it_starts(tmp_path):
+    data = tmp_path / "generated-on-start"
+    app = factory()(data, tmp_path / "runtime.sqlite3")
+    assert not data.exists()
+    with TestClient(app) as connection:
+        assert connection.get("/api/cases").status_code == 200
+        assert connection.get("/datasets/manifest.json").status_code == 200
+    assert (data / "manifest.json").is_file()
+
+
 def test_health_identity_cases_and_same_origin_static_files(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     models = Path(__file__).resolve().parents[1] / "frontend" / "assets" / "models"
     expected_distribution = "local-cad" if (models / "knee-brace-cad.glb").is_file() else "public-synthetic"
     assert health.json() == {"status": "ok", "application": "egra-demo", "version": "1.0.0",
-                             "distribution": expected_distribution}
+                             "distribution": expected_distribution, "agent_mode": "offline", "agent_model": None}
     cases = client.get("/api/cases").json()["cases"]
     assert {c["case_id"] for c in cases} == {"A24", "FACE_MISSING", "LOCKED_LINER"}
     assert client.get("/datasets/A24/frame.png").headers["content-type"] == "image/png"
@@ -75,6 +85,10 @@ def test_real_generated_pipeline_roundtrip_and_events(client, case_id, expected)
     if case_id == "FACE_MISSING":
         assert run["review_required"] is True
         assert run["analysis"]["reliability"]["consistency"] == "undetermined"
+        assert run["evidence_contract"]["reliability"]["risk"] is False
+        summary = client.get(f"/api/runs/{run['run_id']}/report").text.partition("<pre>")[0]
+        assert "Evidence risk</dt><dd>No additional risk flag" in summary
+        assert "Run review</dt><dd>Review required" in summary
     assert client.get(f"/api/runs/{run['run_id']}").json() == run
     events = client.get(f"/api/runs/{run['run_id']}/events").json()["events"]
     names = [event["name"] for event in events]
@@ -239,7 +253,8 @@ def test_archived_report_omits_unverified_schematic(generated, tmp_path):
         inputs = [case["signal_path"], case["face_au_path"], "A24/calibration.json"]
         assert run["case"]["input_sha256"] == {
             path: sha256((root / path).read_bytes()).hexdigest() for path in inputs}
-        media_paths = {"face": case["frame_path"], "movement": case["movement_frame_path"],
+        frame_slot = run["evidence_contract"]["observations"]["FACE_PSPI"]["representative_frame"]["media_slot"]
+        media_paths = {frame_slot: case["frame_path"], "frame": case["frame_path"], "movement": case["movement_frame_path"],
                        "video": case["video_path"], **{f"movement-{i}": frame["path"]
                            for i, frame in enumerate(case["movement_frames"], 1)}}
         for slot, path in media_paths.items():
@@ -258,6 +273,7 @@ def test_archived_report_omits_unverified_schematic(generated, tmp_path):
         assert "data:image/png;base64," in client.get(report_url).text
         shutil.copyfile(root / "A24" / "movement-03.png", root / case["frame_path"])
         assert client.get(f"{media_url}/face").status_code == 404
+        assert client.get(f"{media_url}/frame").status_code == 404
         for slot in ("movement", "video"):
             with (root / media_paths[slot]).open("ab") as file:
                 file.write(b"changed")

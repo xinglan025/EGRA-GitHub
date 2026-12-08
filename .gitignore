@@ -5,6 +5,8 @@ __pycache__/
 *.py[cod]
 /runtime/
 /datasets/
+*.csv
+*.tsv
 /frontend/assets/models/*.glb
 /server.pid
 /server-*.pid

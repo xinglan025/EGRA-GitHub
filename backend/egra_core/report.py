@@ -85,20 +85,39 @@ def run_report(run: dict, data_root: Path) -> str:
     case = _mapping(run.get("case"))
     analysis = _mapping(run.get("analysis"))
     reliability = _mapping(analysis.get("reliability"))
+    contract = _mapping(run.get("evidence_contract"))
     flags = (run.get("review_required"), reliability.get("risk"))
-    if any(flag is True for flag in flags):
+    if run.get("workflow_version") in (4, 5) or contract.get("schema_version") in (2, 3):
+        event_risk = _mapping(contract.get("reliability")).get("risk")
+        risk = "Flagged" if event_risk is True else "No additional risk flag" if event_risk is False else "Unassessed"
+    elif any(flag is True for flag in flags):
         risk = "Review required"
         reasons = reliability.get("reasons")
         if isinstance(reasons, list):
             risk = " · ".join([risk, *(item for item in reasons if isinstance(item, str) and item)])
     else:
         risk = "No additional risk flag" if any(flag is False for flag in flags) else "Unrecorded"
+    review_required = run.get("review_required")
+    review = "Review required" if review_required is True else "No additional review flag" if review_required is False else "Unrecorded"
+    if review_required is True and isinstance(reliability.get("reasons"), list):
+        review = " · ".join([review, *(item for item in reliability["reasons"] if isinstance(item, str) and item)])
     status = snapshot_status(run)
 
-    requirements = _table(run.get("requirements"), {
-        "Target": "target", "Module": "module", "Parameter": "parameter", "Direction": "direction",
-        "Reason": "reason", "Evidence": "evidence_ids", "Origin": "origin", "Status": "status",
-    })
+    items = run.get("requirements")
+    columns = {
+        "Design goal": "design_goal", "Target": "target", "Module": "module", "Parameter": "parameter",
+        "Direction": "direction", "Reason": "reason", "Evidence": "evidence_ids", "Uncertainty": "uncertainty",
+        "Engineering basis": "origin", "Status": "status",
+    }
+    if isinstance(items, list) and any(_mapping(item).get("reconciliation_basis") for item in items):
+        columns.update({"Change from previous draft": "change", "Supporting constraints": "constraint_ids"})
+        rows = []
+        for item in items:
+            if isinstance(item, dict):
+                basis = _mapping(item.get("reconciliation_basis"))
+                rows.append({**item, "change": basis.get("change", ""), "constraint_ids": basis.get("constraint_ids", "")})
+        items = rows
+    requirements = _table(items, columns)
     if status == "UNVERIFIED":
         requirements = "<p>No verified adjustment. The complete persisted record is included below.</p>"
     constraints = _table(run.get("constraints"), {
@@ -115,15 +134,18 @@ def run_report(run: dict, data_root: Path) -> str:
     solver_message = _mapping(run.get("solver")).get("message", "No solver message recorded.")
     record = _text(json.dumps(run, ensure_ascii=False, indent=2))
     case_id = _text(run.get("case_id", "Unrecorded"))
+    execution = _mapping(run.get("execution"))
+    engine = execution.get("model") or execution.get("provider") or "Unrecorded"
     return f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>EGRA synthetic report {case_id}</title><style>
 body{{font:15px/1.6 system-ui,sans-serif;max-width:1100px;margin:32px auto;padding:0 20px;color:#243744;background:#f5f7f8}}
 h1,h2{{color:#176e77}}.notice{{padding:16px;background:#fff0df;border:1px solid #c99b69}}table{{width:100%;border-collapse:collapse;background:white;margin:15px 0}}
 th,td{{border:1px solid #d3dee4;padding:8px;text-align:left;overflow-wrap:anywhere}}th{{background:#e4eff1}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;padding:18px;border:1px solid #d3dee4}}
 dt{{font-weight:600}}dd{{margin:0 0 .4em}}img{{max-width:100%;max-height:350px}}svg{{width:100%;background:white}}@media print{{body{{background:white;margin:0}}}}
-</style><h1>EGRA 合成演示分析报告</h1><p class="notice">SYNTHETIC / 合成演示数据。This demonstration uses offline rules, synthetic reference calibration and finite-domain Z3 checks. The 3D asset illustrates design directions. Clinical outcomes and physical performance require independent evaluation.</p>
+</style><h1>EGRA 合成演示分析报告</h1><p class="notice">SYNTHETIC / 合成演示数据。This demonstration uses synthetic reference calibration and finite-domain Z3 checks. The 3D asset illustrates design directions. Clinical outcomes and physical performance require independent evaluation.</p>
 <p>Case: {case_id} · Status: <strong>{_text(status)}</strong><br>Run: {_text(run.get('run_id', 'Unrecorded'))}<br>Created: {_text(run.get('created_at', 'Unrecorded'))}</p>
-<dl><dt>Human decision</dt><dd>{_text(_decision(run.get('confirmation')))}</dd><dt>Evidence risk</dt><dd>{_text(risk)}</dd></dl>
+<dl><dt>Human decision</dt><dd>{_text(_decision(run.get('confirmation')))}</dd><dt>Evidence risk</dt><dd>{_text(risk)}</dd>
+<dt>Run review</dt><dd>{_text(review)}</dd><dt>Requirement analysis</dt><dd>{_text(engine)} · model calls: {_text(execution.get('llm_calls', 'Unrecorded'))}</dd></dl>
 <h2>Evidence</h2><p>{_text(case.get('raw_text', ''))}</p>{_signal_svg(_mapping(analysis.get('chart')))}{_schematic(run, data_root)}
 <h2>Requirements</h2>{requirements}<h2>Solver and explicit domain rules</h2><p>{_text(solver_message)}</p>{constraints}
 <h2>Measured workflow stages</h2>{stages}{decisions}{handoff}<h2>Complete persisted record</h2><pre>{record}</pre></html>'''

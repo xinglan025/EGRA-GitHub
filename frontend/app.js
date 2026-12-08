@@ -228,7 +228,7 @@
       adjustment.textContent = `${item.parameter} ${item.direction === 'Decrease' ? '↓' : '↑'}`;
       const goal = document.createElement('p'); goal.textContent = item.goal;
       const actual = item.record;
-      if (actual) card.title = `${actual.target} · ${actual.module} · ${actual.parameter} · ${actual.direction}\n${actual.reason}\nEvidence: ${actual.evidence_ids.join(' + ')}\n${actual.rule_id} · ${actual.origin}`;
+      if (actual) card.title = `${actual.target} · ${actual.module} · ${actual.parameter} · ${actual.direction}\n${item.provenance}\n${actual.reason}\nEvidence: ${actual.evidence_ids.join(' + ')}\n${actual.rule_id}`;
       card.append(heading,adjustment,goal); cards.append(card);
     });
   }
@@ -456,7 +456,7 @@
     const elapsed = Array.isArray(run?.stages) ? run.stages.map(stage => stage?.elapsed_ms).filter(Number.isFinite) : [];
     const timing = elapsed.length ? ` · ${elapsed.reduce((total, ms) => total + ms, 0).toFixed(1)} ms` : '';
     analysisStatus.textContent = run ? `${caseModel.actualStatus} · saved result${timing}` : 'Synthetic inputs loaded · ready to analyze';
-    const reconciled = viewModel.requirements.some(item => item.grounding === 'reconciled');
+    const reconciled = caseModel.valid && caseModel.hasReconciledDraft;
     document.getElementById('solver-state').textContent = reconciled ? 'RECONCILED' : caseModel.actualStatus;
     trigger.disabled = false;
     triggerLabel.textContent = 'Run Analysis';
@@ -483,7 +483,7 @@
     if (pending) {
       page.classList.remove('state-ready','state-complete'); page.classList.add('state-running');
       page.dataset.requirementState='unavailable';
-      caseState.textContent='PENDING'; analysisStatus.textContent=message || 'Waiting for the offline workflow response';
+      caseState.textContent='PENDING'; analysisStatus.textContent=message || 'Waiting for the analysis response';
       updatePhaseRail();
     } else if (page.classList.contains('state-running')) {
       page.classList.remove('state-running');
