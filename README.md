@@ -20,11 +20,8 @@ pwsh -File .\start.ps1
 
 The launcher opens the workbench at `http://127.0.0.1:8766/`. The default run uses the offline agent and generates synthetic inputs locally. Select **Run Analysis** to follow a case. Open **Trace Details** to download its record, compare the drafts and inspect the evidence behind the final decision.
 
-## Explore the implementation
+## Code, prompts and schemas
 
-| To explore | Start here |
-| --- | --- |
-| How an observation becomes a field in an event | [Evidence schema](backend/egra_core/agent_assets/event.schema.json) · [Field definitions](backend/egra_core/agent_assets/event-fields.md) |
-| How the agent drafts and revises requirements | [Agent prompt](backend/egra_core/agent_assets/agent.md) · [Formulation skill](backend/egra_core/agent_assets/formulation.md) · [Reconciliation skill](backend/egra_core/agent_assets/reconciliation.md) |
-| How a draft moves through validation and review | [Workflow configuration](backend/egra_core/agent_assets/workflow.json) · [Workflow and API](docs/spec.md) |
-| How to reproduce and test a run | [Reproduction guide](docs/reviewer-guide.md) · [Test suite](tests/) · Run `pwsh -File .\verify.ps1` after setup. |
+- **Code** · [Backend](backend/egra_core/) · [Frontend](frontend/) · [Workflow configuration](backend/egra_core/agent_assets/workflow.json)
+- **Prompts** · [Requirement Analysis Agent](backend/egra_core/agent_assets/agent.md) · [Formulation skill](backend/egra_core/agent_assets/formulation.md) · [Reconciliation skill](backend/egra_core/agent_assets/reconciliation.md)
+- **Schemas** · [Multimodal event evidence](backend/egra_core/agent_assets/event.schema.json) · [Field definitions](backend/egra_core/agent_assets/event-fields.md) · [Skill outputs](backend/egra_core/agent_assets/skills.schema.json)

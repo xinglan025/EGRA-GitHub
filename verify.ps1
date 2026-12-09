@@ -16,5 +16,5 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Dependency consistency check failed.' }
     & $demoPython -m pytest -q
     if ($LASTEXITCODE -ne 0) { throw 'One or more tests failed.' }
-    Write-Output 'Script syntax, dependency check and automated tests passed. See docs/reviewer-guide.md.'
+    Write-Output 'Script syntax, dependency check and automated tests passed.'
 } finally { Pop-Location }

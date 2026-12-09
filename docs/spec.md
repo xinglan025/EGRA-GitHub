@@ -45,8 +45,6 @@ The default mode is `offline`. For an API-backed run, set `EGRA_AGENT_MODE` to `
 
 The connection status reflects the live request. The main page keeps the three-column layout with four displayed phases. The optional schematic GLB can be built locally to enable drag, zoom, reset, rotation and strap/cushion highlighting. The liner has no separate mesh. Invalid analytical results clear highlights and prevent confirmation.
 
-See the [reviewer guide](reviewer-guide.md) for the correspondence to the manuscript and the scope of the synthetic implementation.
-
 ## Run review and historical media
 
 Run creation, detail and review responses include the `X-EGRA-Confirmable` header. The server checks measured evidence, product limits, the final draft and solver trace. The history list, workspace and HTML report show `UNVERIFIED` when a saved `VALID` outcome fails that check. A readable record remains available for JSON export. An unreadable record stays in the list and its detail and export routes return HTTP 409. The events route returns the named stages recorded in a readable snapshot, or an empty list when none were recorded. Confirming an ineligible record returns HTTP 409. Rejecting a record withdraws it from retrieval.
